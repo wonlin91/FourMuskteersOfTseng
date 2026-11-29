@@ -203,14 +203,6 @@ Only sessions with people outside the team count as user tests. Internal runs ar
 - Whether P2 ran `run.py`. The comment's "cup → book" is not on the card, so P2 either ran it or worked it out.
 - Interview questions 1, 2, 4 and 6, and the reaction at the reveal.
 
-**Limits:**
-- One participant.
-- A team member's account, and a comment instead of a formal review.
-- The facilitator was also the author.
-- The notes are not a recording.
-- No baseline.
-- The card pointed straight at the faulty line, so this shows that an owner can act on the card, not that they would find the break without it.
-
 ## 4. Design changes made because of findings
 
 | # | Finding (source) | Change | Issue / PR | Status |

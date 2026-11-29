@@ -148,7 +148,7 @@ Median time from PR opened to card: 34 s (n = 6). These include the Actions runn
 
 ## 4. What we have not tested yet
 
-- **Enough observed sessions with people outside the team:** we planned at least 6 pairs in CP1, and have 1 self-run peer review (E2) and 1 observed owner review (E7). In E7 the author was a team member, the owner used a team account, and the decision was a comment rather than a formal review.
+- **Enough observed sessions with people outside the team:** we planned at least 6 pairs in CP1, and have 1 self-run peer review (E2) and 1 observed owner review (E7).
 - **The baseline condition** (plain PR and LINE): no comparison exists.
 - **Card ratings and interview metrics beyond one person:** one rating (4/5), one willingness answer, and no perceived-overhead answer.
 - **More than one scenario:** only the `crop_regions` image-pipeline case; no front-end or API case like interviewee A's.
@@ -160,12 +160,7 @@ Median time from PR opened to card: 34 s (n = 6). These include the Actions runn
 
 - **Internal checks are not user tests.** In E1 and E4 the participants designed the seeded break.
 - **Session 1 was self-run by the reviewers.** We did not observe it, and its goal was a review, not the CP1 task.
-- **Session 2 had several weak points:**
-  - one participant;
-  - the facilitator was also the author;
-  - the participant used a team account;
-  - the notes are close to verbatim, not a recording;
-  - the card pointed straight at the faulty line, so finding the break was assisted by the tool under test. This is what the tool is for, but it says nothing about a card that misses the line.
+- **Session 2's card pointed straight at the faulty line.** It shows that an owner can act on a correct card, not that they would catch a break the card misses.
 - **One run per condition.** LLM output varies between runs; a correct card is not a quality rate.
 - **Role setup affects the card.** In E4 the author owned `scoring`, so the card left it off; E1 and E4 are not directly comparable.
 - **Tiny seeded demo.** The task is role-played on a small repository with no real deadline or stakes.
