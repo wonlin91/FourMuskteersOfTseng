@@ -265,3 +265,13 @@
 - The merge-day fresh-clone test (clone, follow only the README, run the main task) is still not recorded; #34's step 8 is the acceptance check to follow.
 
 **Led by:** [LiLOUIS0803](https://github.com/LiLOUIS0803) (handoff), yixiang0706 (steward).
+
+## 2026-12-14 — R5: any independent AI reviewer counts; fallback is a second human approval
+
+**What:** AI usage guideline R5 used to require a Codex review of AI-generated code before a teammate reviews it. It now requires an *independent* AI review: a different tool from the one that wrote the code, or a new AI session that has not seen the author's conversation and is given only the diff and the issue. If no independent AI review is possible, the PR says why, and two teammates other than the author must approve it instead of one. `CLAUDE.md` says the same. The guidelines now also have a version history.
+
+**Why:** On 2026-12-14, Codex rejected every model we tried on LiLOUIS0803's ChatGPT account, so the rule as written could not be followed. #45 went to review without a Codex review, and #48 listed it as a TODO. CP2 feedback said that some later PRs bypassed our own rules. Dropping R5 quietly would repeat that, so we changed the rule in the open instead. The point of R5 was a second, independent look before a person reviews (#4, #22); a fresh session or another tool keeps that, and an extra human approval covers the case where no AI reviewer is available.
+
+**Alternatives considered:** keeping "Codex only" and waiting for access (it blocks PRs with no end date); dropping R5 (it loses the review that found the gate bugs in #4); letting the same AI session review its own code (not independent).
+
+**Led by:** [LiLOUIS0803](https://github.com/LiLOUIS0803) (drafted with Claude Code).

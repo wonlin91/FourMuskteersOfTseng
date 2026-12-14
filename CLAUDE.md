@@ -46,7 +46,7 @@ python evals/run_prompt_tests.py --only 06-prompt-injection   # real run, needs 
 - Real prompt-test runs cost about US$1–2 for the full suite and are not in CI (`evals/README.md`).
 - Work on a branch; never push to `main` (protected: one approval and `changesignal/owner-ack` required).
 - Fill in the PR template's "AI assistance" section and tick only true boxes (R1). AI-written commits carry a `Co-Authored-By:` line (R2).
-- AI-generated code gets a Codex review before a teammate reviews it (R5).
+- AI-generated code gets an independent AI review (a different tool, or a new session that sees only the diff and the issue) before a teammate reviews it; if none is possible, say why in the PR and get two human approvals (R5).
 - Any change under `changesignal/prompts/` includes before/after prompt-suite results in the PR (R4).
 - A change to how ChangeSignal is installed, configured or run updates the README in the same PR (R7).
 
