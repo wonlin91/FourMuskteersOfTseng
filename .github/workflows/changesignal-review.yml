@@ -27,6 +27,7 @@ jobs:
   reconcile:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Mark owner-ack pending
         env:

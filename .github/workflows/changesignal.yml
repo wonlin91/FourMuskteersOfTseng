@@ -30,6 +30,7 @@ jobs:
     # Fork PRs are not supported (their authors are not collaborators we can request).
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    timeout-minutes: 35  # longer than the Claude SDK worst case (600 s x 3 tries)
     environment: LLM_API_KEY
     steps:
       # Fail closed: clear any earlier green on this commit before anything can fail.

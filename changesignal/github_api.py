@@ -14,10 +14,21 @@ CARD_MARKER_RE = re.compile(r"\A<!-- changesignal head=([0-9a-f]{40}) -->")
 # Comments posted with GITHUB_TOKEN are authored by this bot. Override when testing with a personal token.
 BOT_LOGIN = os.environ.get("CHANGESIGNAL_BOT_LOGIN", "github-actions[bot]")
 MAX_PR_FILES = 3000  # GitHub's "list PR files" endpoint returns at most this many
+# (connect, read) seconds for every GitHub call. Without it a stalled connection keeps the job,
+# and the pending gate, waiting until Actions kills the job after 6 hours.
+TIMEOUT = (10, 60)
 
 
 class GitHubError(RuntimeError):
     pass
+
+
+class _TimeoutSession(requests.Session):
+    """A Session whose requests time out after TIMEOUT unless the caller passes its own."""
+
+    def request(self, method, url, **kwargs):
+        kwargs.setdefault("timeout", TIMEOUT)
+        return super().request(method, url, **kwargs)
 
 
 def card_marker(head_sha):
@@ -27,7 +38,7 @@ def card_marker(head_sha):
 class GitHubAPI:
     def __init__(self, repo, token):
         self.repo = repo
-        self.session = requests.Session()
+        self.session = _TimeoutSession()
         self.session.headers.update({
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
