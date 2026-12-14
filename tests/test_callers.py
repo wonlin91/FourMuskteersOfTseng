@@ -202,3 +202,88 @@ def test_symlinks_and_files_outside_the_root_are_never_read(tmp_path):
     assert _parse(root, "../secret.py") == (None, None)
     (root / "ok.py").write_text("x = 1\n")
     assert _parse(root, "ok.py")[1] is not None
+
+
+# --- module-level constants (issue #43) -----------------------------------------------
+CONSTANTS = """\
+MIN_SIZE = 32
+OTHER = 1
+"""
+# Line numbers in CONSTANTS: MIN_SIZE 1, OTHER 2.
+
+READ_TAIL = """
+
+
+def score(img):
+    return img > {ref}
+"""
+
+
+@pytest.mark.parametrize("imports, ref", [
+    ("from pipeline.preprocess import THRESHOLD", "THRESHOLD"),
+    ("from .preprocess import THRESHOLD", "THRESHOLD"),
+    ("from .preprocess import THRESHOLD as limit", "limit"),
+    ("import pipeline.preprocess as pp", "pp.THRESHOLD"),
+    ("import pipeline.preprocess", "pipeline.preprocess.THRESHOLD"),
+    ("from pipeline import preprocess", "preprocess.THRESHOLD"),
+    ("from . import preprocess as pre", "pre.THRESHOLD"),
+    ("from pipeline.preprocess import *", "THRESHOLD"),
+])
+def test_changed_constant_flags_its_readers_for_each_import_style(tmp_path, imports, ref):
+    root = make_repo(tmp_path, {"pipeline/scoring.py": imports + READ_TAIL.format(ref=ref)})
+    assert callers(root, {"pipeline/preprocess.py": edit(4)}) == [{
+        "module": "scoring", "owner": "Bob", "kind": "possible_caller", "symbol": "THRESHOLD",
+        "location": "pipeline/scoring.py:5", "files": ["pipeline/scoring.py"],
+        "changed_file": "pipeline/preprocess.py",
+        "snippet": f"def score(img):\n    return img > {ref}"}]
+
+
+def test_unrelated_constant_is_not_reported(tmp_path):
+    files = {"pipeline/preprocess.py": CONSTANTS,
+             "pipeline/scoring.py": "from pipeline.preprocess import OTHER" + READ_TAIL.format(ref="OTHER")}
+    root = make_repo(tmp_path, files)
+    assert callers(root, {"pipeline/preprocess.py": edit(1)}) == []  # MIN_SIZE changed, OTHER read
+    assert [c["symbol"] for c in callers(root, {"pipeline/preprocess.py": edit(2)})] == ["OTHER"]
+
+
+def test_importing_a_constant_without_reading_it_is_not_a_use(tmp_path):
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": CONSTANTS,
+                                "pipeline/scoring.py": "from pipeline.preprocess import MIN_SIZE\n"})
+    assert callers(root, {"pipeline/preprocess.py": edit(1)}) == []
+
+
+def test_assigning_a_same_named_variable_is_not_a_read(tmp_path):
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": CONSTANTS,
+                                "pipeline/scoring.py": "MIN_SIZE = 5\n"})
+    assert callers(root, {"pipeline/preprocess.py": edit(1)}) == []
+
+
+def test_annotated_tuple_and_multiline_constants_count(tmp_path):
+    text = "MIN_SIZE: int = 32\nA, B = 1, 2\nBOX = (\n    1,\n    2,\n)\n"
+    # Lines: MIN_SIZE 1, A/B 2, BOX 3-6.
+    reads = "from pipeline.preprocess import MIN_SIZE, B, BOX\n\n\ndef f():\n    return MIN_SIZE, B, BOX\n"
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": text, "pipeline/scoring.py": reads})
+    for line, symbol in [(1, "MIN_SIZE"), (2, "B"), (5, "BOX")]:
+        assert [c["symbol"] for c in callers(root, {"pipeline/preprocess.py": edit(line)})] == [symbol]
+
+
+def test_bare_annotation_and_dunder_names_are_not_constants(tmp_path):
+    text = "SIZE: int\n__all__ = ['f']\nreal = 1\n"
+    reads = "from pipeline.preprocess import *\n\n\ndef f():\n    return SIZE, __all__, real\n"
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": text, "pipeline/scoring.py": reads})
+    # No patch: every symbol counts, yet only `real` is a constant worth reporting.
+    assert [c["symbol"] for c in callers(root, None)] == ["real"]
+
+
+def test_constant_read_at_module_level_reports_surrounding_lines(tmp_path):
+    reads = "from pipeline.preprocess import MIN_SIZE\n\nLIMIT = MIN_SIZE * 2\n"
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": CONSTANTS, "pipeline/scoring.py": reads})
+    [found] = callers(root, {"pipeline/preprocess.py": edit(1)})
+    assert found["location"] == "pipeline/scoring.py:3"
+    assert "LIMIT = MIN_SIZE * 2" in found["snippet"]
+
+
+def test_constant_read_in_the_same_module_is_skipped(tmp_path):
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": CONSTANTS,
+                                "pipeline/helpers.py": "from pipeline.preprocess import MIN_SIZE\nx = MIN_SIZE\n"})
+    assert callers(root, {"pipeline/preprocess.py": edit(1)}) == []

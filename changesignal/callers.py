@@ -8,6 +8,8 @@ Approach (static, stdlib only):
 2. Parse the file with `ast`. A top-level function, class or method (reported as
    `Class.method`) is "changed" when its line span (decorators included) contains a touched
    line. A class counts as changed when lines outside its methods change, or its __init__.
+   A top-level constant (`NAME = ...`, `NAME: int = ...`, `A, B = ...`; dunder names such as
+   `__all__` are ignored) counts when its assignment contains a touched line.
    No patch for a file (binary / too large / not given) -> every symbol in it counts.
 3. Turn the file path into its import name (`pipeline/preprocess.py` -> `pipeline.preprocess`,
    `pkg/__init__.py` -> `pkg`).
@@ -16,7 +18,8 @@ Approach (static, stdlib only):
    which local names point at a changed module or at a symbol inside it, then look at every
    call: `name(...)`, `alias.name(...)`, `a.b.name(...)`, `Class.method(...)`. If the class
    was imported by name, any `something.method(...)` is also reported (we cannot know the
-   type of `something`, so this is a guess).
+   type of `something`, so this is a guess). A changed constant is not called, so any read of
+   it counts: `NAME`, `alias.NAME`, `a.b.NAME`.
 5. Report one entry per (caller file, symbol) for callers in a *different* module than the
    changed file, with the first call line and the source of the enclosing function.
 
@@ -35,6 +38,10 @@ Known limits (results are "possible" callers, not proof, and some callers are mi
   is not seen until the PR is updated from the base branch.
 - Deleting the last statement of a function when blank lines surround the gap may not mark
   the function as changed.
+- Constants: only plain top-level assignments are tracked. A constant defined inside `if`,
+  `try` or a function, `NAME += 1`, `CONFIG["key"] = ...`, and a change to an attribute or
+  item of a constant (`SETTINGS.size = 64`) are not seen. Every read of the name counts, even
+  where the caller has shadowed it with a local variable.
 - A caller file is attributed to the first module whose path matches it; with overlapping
   paths (`pkg/` and `pkg/report.py`) the more specific owner may not be suggested.
 - Imports are tracked per file, not per function: two functions importing different `load`s
@@ -119,6 +126,7 @@ def _changed_targets(changed_files, modules, root, patches):
         if symbols:
             module = _module_of(path, modules)
             targets[_import_name(path)] = {"path": path, "symbols": symbols,
+                                           "constants": symbols & _constant_names(tree),
                                            "module": module["name"] if module else None}
     return targets
 
@@ -166,14 +174,17 @@ def _touched_lines(patch):
 
 
 def _changed_symbols(tree, touched):
-    """Names of top-level functions/classes and `Class.method`s whose lines were touched.
-    touched=None means "unknown": everything counts as changed."""
+    """Names of top-level functions/classes, `Class.method`s and constants whose lines were
+    touched. touched=None means "unknown": everything counts as changed."""
     def hit(lines):
         return touched is None or not touched.isdisjoint(lines)
 
     symbols = set()
     for node in tree.body:
-        if isinstance(node, FUNCTION_NODES) and hit(_span(node)):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            if hit(_span(node)):
+                symbols.update(_assigned_names(node))
+        elif isinstance(node, FUNCTION_NODES) and hit(_span(node)):
             symbols.add(node.name)
         elif isinstance(node, ast.ClassDef):
             methods = [n for n in node.body if isinstance(n, FUNCTION_NODES)]
@@ -185,8 +196,37 @@ def _changed_symbols(tree, touched):
     return symbols
 
 
+def _assigned_names(node):
+    """Plain names a top-level `Assign` / `AnnAssign` binds: `X = 1`, `X: int = 1`, `A, B = 1, 2`,
+    `A = B = 1`. A bare annotation (`X: int`) binds nothing. Dunder names (`__all__`) are
+    skipped. Attribute and item targets (`CONFIG["k"] = 1`) are not names."""
+    if isinstance(node, ast.AnnAssign):
+        targets = [node.target] if node.value is not None else []
+    else:
+        targets = list(node.targets)  # a copy: the loop below empties it, and the AST is shared
+    names = []
+    while targets:
+        target = targets.pop()
+        if isinstance(target, ast.Name):
+            names.append(target.id)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            targets.extend(target.elts)
+        elif isinstance(target, ast.Starred):
+            targets.append(target.value)
+    return {n for n in names if not (n.startswith("__") and n.endswith("__"))}
+
+
+def _constant_names(tree):
+    """Every constant a file's top level binds (see `_assigned_names`)."""
+    names = set()
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            names |= _assigned_names(node)
+    return names
+
+
 def _span(node):
-    first = min([node.lineno] + [d.lineno for d in getattr(node, "decorator_list", [])])
+    first =min([node.lineno] + [d.lineno for d in getattr(node, "decorator_list", [])])
     return range(first, node.end_lineno + 1)
 
 
@@ -219,6 +259,14 @@ def _calls_to_targets(tree, path, targets):
             elif isinstance(node, ast.Call) and isinstance(callee, ast.Attribute):
                 for target, symbol in methods.get(callee.attr, []):
                     yield target, symbol, node.lineno
+
+    # A changed constant is read, not called: `MIN_SIZE`, `pp.MIN_SIZE`, `a.b.MIN_SIZE`.
+    # Names being stored to (`MIN_SIZE = 1` in the caller) are the caller's own variable.
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+            hit = _resolve(_dotted(node), module_aliases, names, targets)
+            if hit and hit[1] in targets[hit[0]]["constants"]:
+                yield hit[0], hit[1], node.lineno
 
 
 def _imports_of(tree, path, targets):
