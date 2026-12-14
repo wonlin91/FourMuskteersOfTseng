@@ -123,7 +123,8 @@ def ai_draft(pr, affected, client=None):
 
     Fail-soft (CLAUDE.md invariant 2): any exception while building the client, building
     the message, calling the API or reading the reply returns (None, reason), so the
-    rule-based card is still posted. Warnings show the exception type only, never the key.
+    rule-based card is still posted. The card shows only the exception type; the log also
+    shows the message, with the API key replaced by ***.
     """
     if client is None and not (os.environ.get("ANTHROPIC_API_KEY") or "").strip():
         return None, "no API key configured"
@@ -135,11 +136,27 @@ def ai_draft(pr, affected, client=None):
             api_error = isinstance(e, anthropic.APIError)
         except Exception:  # noqa: BLE001 - SDK missing or broken
             api_error = False
+        detail = f"{type(e).__name__}: {_redact(e)}"
         if api_error:
-            print(f"::warning::Claude API call failed: {type(e).__name__}")
+            print(f"::warning::Claude API call failed: {detail}")
             return None, f"API error: {type(e).__name__}"
-        print(f"::warning::AI card draft failed unexpectedly: {type(e).__name__}")
+        print(f"::warning::AI card draft failed unexpectedly: {detail}")
         return None, f"unexpected error: {type(e).__name__}"
+
+
+def _redact(e, limit=500):
+    """The exception message for the Action log, with the API key replaced by ***.
+    The card (public) shows only the exception type; the log gets the message so a real bug
+    in the AI path can still be diagnosed."""
+    try:
+        text = str(e)
+    except Exception:  # noqa: BLE001 - a broken __str__ must not crash the fallback
+        return "<message unavailable>"
+    key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+    if key:
+        text = text.replace(key, "***")
+    text = " ".join(text.split())  # one line, so it cannot start a new workflow command
+    return text[:limit] + ("…" if len(text) > limit else "")
 
 
 def _ai_draft(pr, affected, client):

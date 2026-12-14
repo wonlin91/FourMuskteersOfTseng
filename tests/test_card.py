@@ -186,8 +186,16 @@ def test_error_building_client_still_posts_card_and_hides_key(monkeypatch, capsy
     md = build_card(PR, AFFECTED)["markdown"]
     out = capsys.readouterr().out
     assert "AI summary unavailable" in md and "ValueError" in md and "@bob" in md
-    assert "::warning::" in out and "ValueError" in out
+    assert "::warning::" in out and "ValueError: bad key ***" in out
     assert secret not in out and secret not in md
+
+
+def test_log_shows_error_message_but_card_shows_only_type(capsys):
+    md = build_card(PR, AFFECTED, FakeClient(error=RuntimeError("boom\n::error::fake")))["markdown"]
+    out = capsys.readouterr().out
+    assert "RuntimeError: boom ::error::fake" in out  # message kept for debugging, on one line
+    assert "\n::error::" not in out
+    assert "boom" not in md  # the public card shows only the type
 
 
 def test_malformed_response_object_still_posts_card():

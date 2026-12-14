@@ -69,7 +69,7 @@ In every case below the rule-based module list, the reviewer requests and the ga
 | API error | "API error: <type>"; warning in the Action log |
 | `stop_reason` not `end_turn` | "model stopped early (<reason>)" |
 | Unreadable JSON or wrong shape | "unreadable AI response" |
-| Any other exception (building the client or message, an SDK `TypeError`, a malformed reply) | "unexpected error: <type>"; warning in the Action log with the type only (#41) |
+| Any other exception (building the client or message, an SDK `TypeError`, a malformed reply) | "unexpected error: <type>"; warning in the Action log with the type and message, API key replaced by `***` (#41) |
 
 Without the AI, the reason line comes from `reason.py`: if the description has no content after template text is removed → ":warning: No reason given"; if it has content → "The description has text; please check that it explains this change." (`unverified`, added in #32 for issue #29). Without a model, ChangeSignal no longer claims a reason was given.
 
