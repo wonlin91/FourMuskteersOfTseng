@@ -133,7 +133,7 @@ Only sessions with people outside the team count as user tests. Internal runs ar
 - Both PRs were opened from the same account, `LiLOUIS0803`, 4 seconds apart: PR #4 with a reason in the description, PR #5 with an empty description.
 - That account owns `preprocess` and `scoring` in the demo map. To trigger a cross-member sign-off, both PRs also edited a docstring in `pipeline/candidates.py`, which is owned by `wonlin91`.
 - No owner review was submitted, no one was interviewed, and both PRs were closed unmerged.
-- Source: `user-testing/20261129-changesignal-roleplay.md`.
+- Source: [`docs/user-testing/internal-20261129-roleplay.md`](user-testing/internal-20261129-roleplay.md).
 
 **Tool results (from GitHub records and local runs):**
 
@@ -158,7 +158,7 @@ Only sessions with people outside the team count as user tests. Internal runs ar
 - No owner decision and no human data.
 - This trial is not a user test and is not counted as one.
 
-**Follow-up internal check (demo PRs #6 and #7, 2026-11-29):** run by the team from the same account, again with no owner review and no human data (`user-testing/20261129-changesignal-participant-record.md`).
+**Follow-up internal check (demo PRs #6 and #7, 2026-11-29):** run by the team from the same account, again with no owner review and no human data ([`docs/user-testing/internal-20261129-followup.md`](user-testing/internal-20261129-followup.md)).
 - After `changesignal/owner-ack` was required, the trial log records both PRs as `blocked` while waiting for the owner.
 - #6 repeated the broken fix: the card gave the same warning; locally `book` was selected; with all boxes filtered out, `ValueError` was raised.
 - #7 moved the filter to the candidate stage: locally `cup` was selected again. The card then raised a different, relevant risk: the 32-pixel threshold can silently drop a real small target.

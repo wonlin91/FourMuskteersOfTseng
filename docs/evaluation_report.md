@@ -23,9 +23,9 @@ The baseline condition has **not** been run, and both sessions fall well short o
 | E1 | Internal rehearsal, demo PR #1 | wonlin91 (author), LiLOUIS0803 (owner) | 2026-11-23 | No (team members who knew the seeded break) | `LiLOUIS0803/changesignal-demo#1`; metrics file below |
 | E2 | Week 12 cross-team review | Group 21 (4 people outside the team) | 2026-11-23/24 | **Yes, Session 1** (self-run by the reviewers, not observed by us) | Group 21's Week 12 lab; our issues #28–#30 |
 | E3 | Prompt test suite, 13 cases, live model | yixiang0706, FatFang | 2026-11-24 | No (automated) | `evals/results/20261124-*.md`; PR #26 |
-| E4 | Internal controlled trial: reason vs. empty description | team role-play, one account | 2026-11-29 | No | demo PRs #4, #5; `user-testing/20261129-changesignal-roleplay.md` |
-| E6 | Internal follow-up after requiring `owner-ack`: the broken fix vs. a corrected fix | team, one account (`LiLOUIS0803`) | 2026-11-29 | No (the operator knew the seeded break) | demo PRs #6, #7; `user-testing/20261129-changesignal-participant-record.md` |
-| E7 | Owner review of the seeded break by an outside participant (P2) | P2 (outside the team); facilitator 李秉倫 | 2026-11-29 | **Yes, Session 2** (observed; limits below) | demo PRs #9, #10; facilitator's notes |
+| E4 | Internal controlled trial: reason vs. empty description | team role-play, one account | 2026-11-29 | No | demo PRs #4, #5; [`docs/user-testing/internal-20261129-roleplay.md`](user-testing/internal-20261129-roleplay.md) |
+| E6 | Internal follow-up after requiring `owner-ack`: the broken fix vs. a corrected fix | team, one account (`LiLOUIS0803`) | 2026-11-29 | No (the operator knew the seeded break) | demo PRs #6, #7; [`docs/user-testing/internal-20261129-followup.md`](user-testing/internal-20261129-followup.md) |
+| E7 | Owner review of the seeded break by an outside participant (P2) | P2 (outside the team); facilitator 李秉倫 | 2026-11-29 | **Yes, Session 2** (observed; limits below) | demo PRs #9, #10; [facilitator's notes](user-testing/session2-p2-notes.md) |
 | E5 | Merge-day fresh clone of `main` | run by Claude Code for 李秉倫 | 2026-11-29 | No | `docs/merge_day.md` |
 
 ### E1 — Internal rehearsal (demo PR #1)
@@ -175,7 +175,7 @@ Median time from PR opened to card: 34 s (n = 6). These include the Actions runn
 
 ## 6. Next steps to CP3
 
-- [ ] Run observed sessions with people outside the team, using the `user-testing/` kit, and add the baseline condition. If the CP1 threshold of 6 pairs is reduced, record the reason in DECISIONS.md.
+- [ ] Run observed sessions with people outside the team, using the kit in [`docs/user-testing/`](user-testing/), and add the baseline condition. If the CP1 threshold of 6 pairs is reduced, record the reason in DECISIONS.md.
 - [ ] Update the demo repository to the current `main` (#32–#35) before the next session.
 - [ ] Decide whether the card should mention the author's own downstream code (E4).
 - [ ] Measure tokens and cost per card from the API usage fields.
