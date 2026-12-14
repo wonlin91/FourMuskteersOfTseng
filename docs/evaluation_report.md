@@ -24,7 +24,7 @@ The baseline condition has **not** been run, and both sessions fall well short o
 | E2 | Week 12 cross-team review | Group 21 (4 people outside the team) | 2026-11-23/24 | **Yes, Session 1** (self-run by the reviewers, not observed by us) | Group 21's Week 12 lab; our issues #28–#30 |
 | E3 | Prompt test suite, 13 cases, live model | yixiang0706, FatFang | 2026-11-24 | No (automated) | `evals/results/20261124-*.md`; PR #26 |
 | E4 | Internal controlled trial: reason vs. empty description | team role-play, one account | 2026-11-29 | No | demo PRs #4, #5; [`docs/user-testing/internal-20261129-roleplay.md`](user-testing/internal-20261129-roleplay.md) |
-| E6 | Internal follow-up after requiring `owner-ack`: the broken fix vs. a corrected fix | team, one account (`LiLOUIS0803`) | 2026-11-29 | No (the operator knew the seeded break) | demo PRs #6, #7; [`docs/user-testing/internal-20261129-followup.md`](user-testing/internal-20261129-followup.md) |
+| E6 | Follow-up after requiring `owner-ack`: the broken fix vs. a corrected fix | P1 (outside the team) on a team account (`LiLOUIS0803`) | 2026-11-29 | No (P1 already knew the seeded break; no owner review) | demo PRs #6, #7; [`docs/user-testing/p1-20261129-followup.md`](user-testing/p1-20261129-followup.md) |
 | E7 | Owner review of the seeded break by an outside participant (P2) | P2 (outside the team); facilitator 李秉倫 | 2026-11-29 | **Yes, Session 2** (observed; limits below) | demo PRs #9, #10; [facilitator's notes](user-testing/session2-p2-notes.md) |
 | E5 | Merge-day fresh clone of `main` | run by Claude Code for 李秉倫 | 2026-11-29 | No | `docs/merge_day.md` |
 
@@ -82,7 +82,7 @@ This is the required fail → fix → rerun cycle. It is one run per prompt vers
 - **Seeded break reproduced:** run locally, the change selected `book` instead of `cup`, and the 3 existing tests still passed.
 - **Merge not blocked:** GitHub did not block either PR, because the demo repository did not require `changesignal/owner-ack`. We added that requirement after the trial (verified 2026-11-29); in E6 both PRs were blocked.
 
-### E6 — Internal follow-up after requiring `owner-ack` (2026-11-29)
+### E6 — Follow-up by P1 after requiring `owner-ack` (2026-11-29, not a user test)
 **Setup:**
 - Two PRs, opened one after the other from `LiLOUIS0803`. Both also edited `pipeline/candidates.py` so that `wonlin91` was requested.
 - No owner review was submitted. Each PR was closed about 1 minute after it was opened.

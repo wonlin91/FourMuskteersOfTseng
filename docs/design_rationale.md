@@ -158,7 +158,7 @@ Only sessions with people outside the team count as user tests. Internal runs ar
 - No owner decision and no human data.
 - This trial is not a user test and is not counted as one.
 
-**Follow-up internal check (demo PRs #6 and #7, 2026-11-29):** run by the team from the same account, again with no owner review and no human data ([`docs/user-testing/internal-20261129-followup.md`](user-testing/internal-20261129-followup.md)).
+**Follow-up check by P1 (demo PRs #6 and #7, 2026-11-29, not a user test):** run by P1, an outside participant who already knew the seeded break, on the team's account; again with no owner review and no interview ([`docs/user-testing/p1-20261129-followup.md`](user-testing/p1-20261129-followup.md)).
 - After `changesignal/owner-ack` was required, the trial log records both PRs as `blocked` while waiting for the owner.
 - #6 repeated the broken fix: the card gave the same warning; locally `book` was selected; with all boxes filtered out, `ValueError` was raised.
 - #7 moved the filter to the candidate stage: locally `cup` was selected again. The card then raised a different, relevant risk: the 32-pixel threshold can silently drop a real small target.
