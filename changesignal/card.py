@@ -119,29 +119,45 @@ def _user_message(pr, affected, language):
 
 
 def ai_draft(pr, affected, client=None):
-    """Ask Claude for the card text. Returns (draft dict or None, why-not message or None)."""
+    """Ask Claude for the card text. Returns (draft dict or None, why-not message or None).
+
+    Fail-soft (CLAUDE.md invariant 2): any exception while building the client, building
+    the message, calling the API or reading the reply returns (None, reason), so the
+    rule-based card is still posted. Warnings show the exception type only, never the key.
+    """
+    if client is None and not (os.environ.get("ANTHROPIC_API_KEY") or "").strip():
+        return None, "no API key configured"
+    try:
+        return _ai_draft(pr, affected, client)
+    except Exception as e:  # noqa: BLE001 - the card must never crash the run
+        try:
+            import anthropic
+            api_error = isinstance(e, anthropic.APIError)
+        except Exception:  # noqa: BLE001 - SDK missing or broken
+            api_error = False
+        if api_error:
+            print(f"::warning::Claude API call failed: {type(e).__name__}")
+            return None, f"API error: {type(e).__name__}"
+        print(f"::warning::AI card draft failed unexpectedly: {type(e).__name__}")
+        return None, f"unexpected error: {type(e).__name__}"
+
+
+def _ai_draft(pr, affected, client):
     if client is None:
-        if not (os.environ.get("ANTHROPIC_API_KEY") or "").strip():
-            return None, "no API key configured"
         import anthropic
         client = anthropic.Anthropic()
-    import anthropic
 
     text, truncated = _user_message(pr, affected, _labels()["language"])
-    try:
-        resp = client.beta.messages.create(
-            model=MODEL,
-            max_tokens=16000,
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",  # if the model declines, the API retries on a fallback model
-            system=PROMPT,
-            output_config={"effort": "medium",
-                           "format": {"type": "json_schema", "schema": CARD_SCHEMA}},
-            messages=[{"role": "user", "content": text}],
-        )
-    except anthropic.APIError as e:
-        print(f"::warning::Claude API call failed: {type(e).__name__}: {e}")
-        return None, f"API error: {type(e).__name__}"
+    resp = client.beta.messages.create(
+        model=MODEL,
+        max_tokens=16000,
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",  # if the model declines, the API retries on a fallback model
+        system=PROMPT,
+        output_config={"effort": "medium",
+                       "format": {"type": "json_schema", "schema": CARD_SCHEMA}},
+        messages=[{"role": "user", "content": text}],
+    )
     if resp.stop_reason != "end_turn":
         print(f"::warning::Claude stopped with stop_reason={resp.stop_reason}")
         return None, f"model stopped early ({resp.stop_reason})"

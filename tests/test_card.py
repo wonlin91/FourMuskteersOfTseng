@@ -146,3 +146,53 @@ def test_long_module_list_is_capped():
     many = [dict(AFFECTED[0], module=f"m{i}", owner=f"o{i}") for i in range(60)]
     md = build_card(PR, many)["markdown"]
     assert "and 35 more" in md and len(md) < 60_000
+
+
+# Issue #41: any exception in the AI step must fall back to the rule-based card.
+
+def test_unexpected_error_from_create_still_posts_rule_based_card(capsys):
+    result = build_card(PR, AFFECTED, FakeClient(error=RuntimeError("boom")))
+    md = result["markdown"]
+    assert "AI summary unavailable" in md and "unexpected error: RuntimeError" in md
+    assert "| preprocess | @bob" in md and "@bob" in md
+    assert "::warning::" in capsys.readouterr().out
+
+
+def test_sdk_rejecting_fallbacks_still_posts_card():
+    err = TypeError("create() got an unexpected keyword argument 'fallbacks'")
+    md = build_card(PR, AFFECTED, FakeClient(error=err))["markdown"]
+    assert "AI summary unavailable" in md and "TypeError" in md and "@bob" in md
+
+
+def test_error_building_message_still_posts_card(monkeypatch):
+    import changesignal.card as card
+
+    def broken(*args, **kwargs):
+        raise KeyError("module")
+    monkeypatch.setattr(card, "_user_message", broken)
+    client = FakeClient(DRAFT)
+    md = build_card(PR, AFFECTED, client)["markdown"]
+    assert "AI summary unavailable" in md and "KeyError" in md and "@bob" in md
+    assert client.calls == []
+
+
+def test_error_building_client_still_posts_card_and_hides_key(monkeypatch, capsys):
+    secret = "sk-ant-test-SECRET-123"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+
+    def broken_client(*args, **kwargs):
+        raise ValueError(f"bad key {secret}")
+    monkeypatch.setattr(anthropic, "Anthropic", broken_client)
+    md = build_card(PR, AFFECTED)["markdown"]
+    out = capsys.readouterr().out
+    assert "AI summary unavailable" in md and "ValueError" in md and "@bob" in md
+    assert "::warning::" in out and "ValueError" in out
+    assert secret not in out and secret not in md
+
+
+def test_malformed_response_object_still_posts_card():
+    class Broken(FakeClient):
+        def _create(self, **kwargs):
+            return SimpleNamespace(stop_reason="end_turn", content=None)  # not iterable
+    md = build_card(PR, AFFECTED, Broken())["markdown"]
+    assert "AI summary unavailable" in md and "@bob" in md
