@@ -299,6 +299,33 @@ def test_star_import_reviewer_requests_follow_read_order(tmp_path, monkeypatch, 
     assert result["state"] == api.statuses[-1][1] == ("success" if approved else "pending")
 
 
+@pytest.mark.parametrize("approved", [False, True])
+@pytest.mark.parametrize("source, symbol, reader", [
+    ("config.py", "convert", "from config import convert\nclass C:\n    convert = 7\n    xs = [convert for _ in (0,)]"),
+    ("pkg/a.py", "X", "class C:\n    import pkg.a\n    import pkg.b\n    result = pkg.a.X"),
+])
+def test_class_reader_requests(tmp_path, monkeypatch, approved, source, symbol, reader):
+    monkeypatch.setattr("changesignal.main.REPO_ROOT", tmp_path)
+    modules = [{"name": "direct", "owner": "Direct", "paths": [source]},
+               {"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    if source == "pkg/a.py":
+        (tmp_path / "pkg").mkdir()
+        (tmp_path / "pkg/__init__.py").touch()
+        (tmp_path / "pkg/b.py").touch()
+    (tmp_path / source).write_text(f"{symbol} = 2\n")
+    (tmp_path / "reader.py").write_text(reader + "\n")
+    patches = {source: f"@@ -1 +1 @@\n-{symbol} = 1\n+{symbol} = 2\n"}
+
+    api = FakeAPI([review("Direct", "APPROVED")] if approved else [])
+    result = reconcile(api, pr(), [source], "pull_request", modules, patches, write_card=False)
+    hits = [(c["location"], c["changed_file"], c["symbol"]) for c in result["affected"]
+            if c["kind"] == "possible_caller"]
+    assert hits == [("reader.py:4", source, symbol)]
+    assert api.requested == ([["Reader"]] if approved else [["Direct", "Reader"]])
+    assert result["missing"] == ([] if approved else ["Direct"])
+    assert result["state"] == api.statuses[-1][1] == ("success" if approved else "pending")
+
+
 def test_callers_only_status_says_who_was_asked(monkeypatch):
     # #30: Alice changes her own module; only Carol's code calls it.
     import changesignal.main as main_mod

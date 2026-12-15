@@ -414,6 +414,68 @@ def test_star_import_call_and_read_order(tmp_path, reader, expected):
         (source, f"reader.py:{line}", "convert") for source, line in expected]
 
 
+@pytest.mark.parametrize("expression, hit", [
+    ("[convert for _ in (0,)]", True),
+    ("{convert for _ in (0,)}", True),
+    ("{convert: x for x in (0,)}", True),
+    ("{x: convert for x in (0,)}", True),
+    ("[x for x in (convert,)]", False),
+    ("{x for x in (convert,)}", False),
+    ("{x: x for x in (convert,)}", False),
+    ("[x for x in (0,) if convert]", True),
+    ("[x for _ in (0,) for x in (convert,)]", True),
+    ("[convert for convert in (0,)]", False),
+    ("{x for convert, x in [(0, 1)] if convert}", False),
+    ("{x: convert for x in (0,) for convert in (1,)}", False),
+    ("[x for convert in (0,) for x in (convert,)]", False),
+    ("[[convert for x in (0,)] for convert in (1,)]", False),
+])
+def test_class_comprehension_bindings(tmp_path, expression, hit):
+    (tmp_path / "config.py").write_text("convert = 2\n")
+    (tmp_path / "reader.py").write_text(
+        f"from config import convert\nclass C:\n    convert = 7\n    xs = {expression}\n")
+    modules = [{"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    found = find_callers(["config.py"], modules, tmp_path)
+    assert [(c["location"], c["changed_file"], c["symbol"]) for c in found] == (
+        [("reader.py:4", "config.py", "convert")] if hit else [])
+
+
+def test_class_comprehension_uses_definition_time_imports(tmp_path):
+    (tmp_path / "config.py").write_text("convert = 2\n")
+    (tmp_path / "later.py").write_text("convert = 3\n")
+    (tmp_path / "reader.py").write_text(
+        "from config import convert\nclass C:\n"
+        "    local = [convert for convert in (0,)]\n"
+        "    xs = [convert for _ in (0,)]\n"
+        "from later import convert\n")
+    modules = [{"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    found = find_callers(["config.py", "later.py"], modules, tmp_path)
+    assert [(c["location"], c["changed_file"], c["symbol"]) for c in found] == [
+        ("reader.py:4", "config.py", "convert")]
+
+
+@pytest.mark.parametrize("reader, hit", [
+    ("class C:\n    import pkg.a\n    import pkg.b", True),
+    ("import pkg.a\nclass C:\n    import pkg.b", True),
+    ("import pkg.a\nclass C:\n    import pkg.b as other", True),
+    ("import pkg.a\nclass C:\n    import pkg.b as pkg", False),
+    ("import pkg.a\nclass C:\n    from other import pkg", False),
+    ("class C:\n    import pkg.a\n    import other as pkg", False),
+    ("class C:\n    import pkg.a\n    import pkg.b as pkg", False),
+    ("class C:\n    import pkg.a, pkg.b as pkg\n    pass", False),
+])
+def test_class_sibling_imports(tmp_path, reader, hit):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg/__init__.py").touch()
+    (tmp_path / "pkg/a.py").write_text("X = 2\n")
+    (tmp_path / "pkg/b.py").touch()
+    (tmp_path / "reader.py").write_text(f"{reader}\n    result = pkg.a.X\n")
+    modules = [{"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    found = find_callers(["pkg/a.py"], modules, tmp_path)
+    assert [(c["location"], c["changed_file"], c["symbol"]) for c in found] == (
+        [("reader.py:4", "pkg/a.py", "X")] if hit else [])
+
+
 @pytest.mark.parametrize("prefix, unrelated", [
     ("import math", "math.md"),
     ("import math", "math/README.md"),

@@ -339,6 +339,9 @@ def _span(node):
 
 
 # --- who calls it -------------------------------------------------------------------
+_EAGER_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp)
+
+
 def _module_nodes(statements, nested):
     """Visit immediate expressions in order. Save deferred bodies for a later pass."""
     stack = list(reversed(statements))
@@ -351,7 +354,7 @@ def _module_nodes(statements, nested):
             nested.extend([node.elt, first.target, *first.ifs, *rest])
             continue
         yield node
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
+        if isinstance(node, (ast.Import, ast.ImportFrom, *_EAGER_COMPREHENSIONS)):
             continue
         children = list(ast.iter_child_nodes(node))
         if isinstance(node, (*FUNCTION_NODES, ast.ClassDef, ast.Lambda)):
@@ -370,10 +373,16 @@ def _calls_to_targets(tree, path, targets):
     module_aliases, module_names = {}, {}
     nested = []
 
-    def scan(statements, aliases, names):
+    def scan(statements, aliases, names, *, in_class=False):
         for kind, nodes in groupby(_module_nodes(statements, nested), _node_kind):
             if kind == "import":
-                _bind_imports(nodes, package, targets, aliases, names)
+                _bind_imports(nodes, package, targets, aliases, names, in_class=in_class)
+            elif kind == "comprehension":
+                for comp in nodes:
+                    # Only the first iterable sees the surrounding class namespace.
+                    yield from scan([comp.generators[0].iter], aliases, names, in_class=in_class)
+                    outer = (module_aliases, module_names) if in_class else (aliases, names)
+                    yield from scan_comprehension(comp, *outer)
             elif kind == "class":
                 for cls in nodes:
                     yield from _uses([cls], targets, aliases, names)  # decorators
@@ -381,15 +390,24 @@ def _calls_to_targets(tree, path, targets):
             else:
                 yield from _uses(nodes, targets, aliases, names)
 
+    def scan_comprehension(comp, outer_aliases, outer_names):
+        aliases, names = outer_aliases.copy(), outer_names.copy()
+        for index, clause in enumerate(comp.generators):
+            if index:
+                yield from scan([clause.iter], aliases, names)
+            # Each target shadows imports for its filters, subsequent clauses and result.
+            for target in ast.walk(clause.target):
+                if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store):
+                    _hide(target.id, aliases, names)
+            yield from scan([clause.target, *clause.ifs], aliases, names)
+        result = [comp.key, comp.value] if isinstance(comp, ast.DictComp) else [comp.elt]
+        yield from scan(result, aliases, names)
+
     def scan_class(cls):
         # Nested classes look up globals, not enclosing class attributes.
         aliases, names = module_aliases.copy(), module_names.copy()
         for stmt in cls.body:
-            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-                # Even imports from unchanged modules can shadow a global.
-                for item in stmt.names:
-                    _hide(item.asname or item.name.partition(".")[0], aliases, names)
-            yield from scan([stmt], aliases, names)
+            yield from scan([stmt], aliases, names, in_class=True)
             # Evaluate the RHS and definition defaults before hiding the old name.
             if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
                 for name in _assigned_names(stmt):
@@ -413,14 +431,19 @@ def _node_kind(node):
         return "import"
     if isinstance(node, ast.ClassDef):
         return "class"
+    if isinstance(node, _EAGER_COMPREHENSIONS):
+        return "comprehension"
     return "use"
 
 
-def _hide(name, aliases, names):
-    """Drop a shadowed symbol or module prefix from the class-local bindings."""
+def _hide(name, aliases, names, *, keep_package=False):
+    """Drop a shadowed symbol or module prefix from local bindings."""
     names.pop(name, None)
     for alias in list(aliases):
         if alias.partition(".")[0] == name:
+            # Plain import pkg.b reuses pkg, including previously imported pkg.a.
+            if keep_package and alias == aliases[alias]:
+                continue
             del aliases[alias]
 
 
@@ -467,11 +490,14 @@ def _imported_methods(names, targets):
     return methods
 
 
-def _bind_imports(nodes, package, targets, module_aliases, names):
+def _bind_imports(nodes, package, targets, module_aliases, names, *, in_class=False):
     """Update local module and symbol bindings for a sequence of imports."""
     for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
+                if in_class:
+                    local = alias.asname or alias.name.partition(".")[0]
+                    _hide(local, module_aliases, names, keep_package=alias.asname is None)
                 for target in targets:
                     if alias.asname and alias.name == target:  # import a.b as x
                         module_aliases[alias.asname] = target
@@ -484,6 +510,8 @@ def _bind_imports(nodes, package, targets, module_aliases, names):
                 continue
             for alias in node.names:
                 local = alias.asname or alias.name
+                if in_class:
+                    _hide(local, module_aliases, names)
                 if f"{source}.{alias.name}" in targets:  # from a import b (b is the module)
                     module_aliases[local] = f"{source}.{alias.name}"
                 elif source in targets and alias.name == "*":
