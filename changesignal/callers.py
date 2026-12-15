@@ -50,7 +50,8 @@ Known limits (results are "possible" callers, not proof, and some callers are mi
   other changed names possible exports. This may miss an override or suggest an unexported name.
 - A caller file is attributed to the first module whose path matches it; with overlapping
   paths (`pkg/` and `pkg/report.py`) the more specific owner may not be suggested.
-- Imports are tracked per file, not per function: two functions importing different `load`s
+- Module-level reads follow import order, without tracking which conditional branches run.
+  Nested bodies still use file-wide imports: two functions importing different `load`s
   can hide each other.
 Because of these limits, owners of possible callers are asked to review but are NOT required
 to sign off; only owners of touched paths are (see main.reconcile and CP1's human-AI boundary).
@@ -59,6 +60,7 @@ import ast
 import os
 import re
 from importlib.machinery import EXTENSION_SUFFIXES
+from itertools import groupby
 from pathlib import Path
 
 from .modules import _matches
@@ -337,55 +339,100 @@ def _span(node):
 
 
 # --- who calls it -------------------------------------------------------------------
+def _module_nodes(tree, nested):
+    """Visit module code in order, saving nested scopes for the file-wide pass."""
+    stack = list(reversed(tree.body))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.GeneratorExp):
+            # The outermost iterable is evaluated when the generator is created.
+            first, *rest = node.generators
+            stack.append(first.iter)
+            nested.extend([node.elt, first.target, *first.ifs, *rest])
+            continue
+        yield node
+        if _is_import(node):
+            continue
+        children = list(ast.iter_child_nodes(node))
+        if isinstance(node, (*FUNCTION_NODES, ast.ClassDef, ast.Lambda)):
+            # Defaults, bases and decorators are evaluated at the definition.
+            body = [node.body] if isinstance(node, ast.Lambda) else node.body
+            nested.extend(body)
+            skipped = set(body)
+            children = [child for child in children if child not in skipped]
+        stack.extend(reversed(children))
+
+
 def _calls_to_targets(tree, path, targets):
-    """Yield (target import name, symbol, line) for each call in `tree` to a changed symbol."""
-    module_aliases, names = _imports_of(tree, path, targets)
+    """Resolve each module-level use before later imports can rebind its name."""
+    package = _package_of(path)
+    module_aliases, names = {}, {}
+    nested = []
+    for importing, nodes in groupby(_module_nodes(tree, nested), _is_import):
+        if importing:
+            _bind_imports(nodes, package, targets, module_aliases, names)
+        else:
+            yield from _uses(nodes, targets, module_aliases, names)
+
+    if nested:
+        # Nested bodies can run after later imports. Keep the existing file-wide
+        # approximation, including the order in which local imports are visited.
+        module_aliases, names = {}, {}
+        _bind_imports(ast.walk(tree), package, targets, module_aliases, names)
+        nodes = (node for root in nested for node in ast.walk(root))
+        yield from _uses(nodes, targets, module_aliases, names)
+
+
+def _is_import(node):
+    return isinstance(node, (ast.Import, ast.ImportFrom))
+
+
+def _uses(nodes, targets, module_aliases, names):
     if not module_aliases and not names:
         return
+    methods = None
+    for node in nodes:
+        # AugAssign reads its target before writing it, although the AST marks it Store.
+        if isinstance(node, ast.AugAssign) or (
+                isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)):
+            read = node.target if isinstance(node, ast.AugAssign) else node
+            hit = _resolve(_dotted(read), module_aliases, names, targets)
+            if hit and hit[1] in targets[hit[0]]["constants"]:
+                yield hit[0], hit[1], read.lineno
+            continue
+
+        if isinstance(node, ast.Call):
+            callees = [node.func]
+        elif isinstance(node, (*FUNCTION_NODES, ast.ClassDef)):
+            # Bare decorators call the imported function without an ast.Call.
+            callees = [d for d in node.decorator_list if not isinstance(d, ast.Call)]
+        else:
+            continue
+
+        for callee in callees:
+            hit = _resolve(_dotted(callee), module_aliases, names, targets)
+            if hit:
+                yield hit[0], hit[1], callee.lineno
+            elif isinstance(node, ast.Call) and isinstance(callee, ast.Attribute):
+                if methods is None:
+                    methods = _imported_methods(names, targets)
+                for target, symbol in methods.get(callee.attr, []):
+                    yield target, symbol, node.lineno
+
+
+def _imported_methods(names, targets):
     # Methods of classes imported by name: `x.method(...)` may be one of them.
     methods = {}
     for target, name in names.values():
         for symbol in targets[target]["symbols"]:
             if symbol.startswith(name + "."):
                 methods.setdefault(symbol.split(".", 1)[1], []).append((target, symbol))
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            callees = [node.func]
-        elif isinstance(node, (*FUNCTION_NODES, ast.ClassDef)):
-            # A bare decorator (`@authorize`, `@auth.authorize`) calls the imported function
-            # without an ast.Call node; `@authorize(...)` is already an ast.Call above.
-            callees = [d for d in node.decorator_list if not isinstance(d, ast.Call)]
-        else:
-            continue
-        for callee in callees:
-            hit = _resolve(_dotted(callee), module_aliases, names, targets)
-            if hit:
-                yield hit[0], hit[1], callee.lineno
-            elif isinstance(node, ast.Call) and isinstance(callee, ast.Attribute):
-                for target, symbol in methods.get(callee.attr, []):
-                    yield target, symbol, node.lineno
-
-    # A changed constant is read, not called: `MIN_SIZE`, `pp.MIN_SIZE`, `a.b.MIN_SIZE`.
-    # AugAssign reads its target before writing it, although the AST marks it Store.
-    for node in ast.walk(tree):
-        if isinstance(node, ast.AugAssign):
-            node = node.target
-        elif not (isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)):
-            continue
-        hit = _resolve(_dotted(node), module_aliases, names, targets)
-        if hit and hit[1] in targets[hit[0]]["constants"]:
-            yield hit[0], hit[1], node.lineno
+    return methods
 
 
-def _imports_of(tree, path, targets):
-    """Local names that refer to changed modules or to names inside them.
-
-    -> (module_aliases {local dotted name: target}, names {local name: (target, name)})
-    """
-    module_aliases, names = {}, {}
-    package = _package_of(path)
-    for node in ast.walk(tree):
+def _bind_imports(nodes, package, targets, module_aliases, names):
+    """Update local module and symbol bindings for a sequence of imports."""
+    for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 for target in targets:
@@ -414,7 +461,6 @@ def _imports_of(tree, path, targets):
                             names[top] = (source, top)
                 elif source in targets:  # from a.b import f [as g]
                     names[local] = (source, alias.name)
-    return module_aliases, names
 
 
 def _resolve(dotted, module_aliases, names, targets):
@@ -477,6 +523,10 @@ def _python_files(root):
     """Collect reader paths and possible shadows of imports allowed by _export_length_reads."""
     paths = []
     imports = {"math", "__future__"}
+    # Debug builds can include a leading "_d" in the suffix. Match the
+    # complete filename before splitting on dots, regardless of suffix order.
+    native = {stem + suffix.casefold(): stem for stem in (*imports, "__init__")
+              for suffix in EXTENSION_SUFFIXES}
     shadows = set()
 
     def scan_failed(error):
@@ -493,15 +543,16 @@ def _python_files(root):
 
             # A reader may run on a case-insensitive filesystem. Fold names only
             # for this shadow check, never for the paths used to resolve callers.
-            stem, _, suffix = name.casefold().rpartition(".")
-            if suffix in {"so", "pyd"}:
-                stem, _, tag = stem.partition(".")
-                # Keep plain extensions, host suffixes and potential foreign ABI
-                # tags (cp313t-win_amd64, abi3, etc.). Ignore words like "notes".
-                if tag.isalpha() and f".{tag}.{suffix}" not in EXTENSION_SUFFIXES:
+            folded = name.casefold()
+            stem = native.get(folded)
+            if stem is None:
+                stem, _, suffix = folded.rpartition(".")
+                if suffix in {"so", "pyd"}:
+                    stem, _, tag = stem.partition(".")
+                    if tag.isalpha():  # keep possible foreign ABI tags, not words like "notes"
+                        continue
+                elif suffix not in {"py", "pyw", "pyc"}:
                     continue
-            elif suffix not in {"py", "pyw", "pyc"}:
-                continue
             if stem == "__init__":
                 stem = Path(folder).name.casefold()
             if stem in imports:

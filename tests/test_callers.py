@@ -362,6 +362,43 @@ def test_star_import_length_read_with_local_module(tmp_path, prefix, shadow):
     assert _convert_hits(tmp_path, config, "convert", "convert()") == [("reader.py:3", "utils.py", "convert")]
 
 
+@pytest.mark.parametrize("stem", ["__future__", "__future__/__init__"])
+@pytest.mark.parametrize("suffix", ["_d.pyd", "_d.cp313-win_amd64.pyd"])
+def test_star_import_with_debug_extension(tmp_path, monkeypatch, stem, suffix):
+    # A shorter suffix may match the same filename. Use a simulated Windows
+    # suffix list and empty files, without loading any extension.
+    monkeypatch.setattr("changesignal.callers.EXTENSION_SUFFIXES",
+                        [".pyd", ".cp313-win_amd64.pyd", "_d.pyd", "_d.cp313-win_amd64.pyd"])
+    shadow = tmp_path / (stem + suffix)
+    shadow.parent.mkdir(exist_ok=True)
+    shadow.touch()
+    config = "from __future__ import annotations\n__all__ = ['convert']\nCOUNT = len(__all__)\nconvert = 64\n"
+    assert _convert_hits(tmp_path, config, "convert", "convert") == []
+    assert _convert_hits(tmp_path, config, "convert", "convert()") == [("reader.py:3", "utils.py", "convert")]
+
+
+@pytest.mark.parametrize("reader, expected", [
+    ("convert(); from config import *\nresult = convert", [("utils.py", 2), ("config.py", 3)]),
+    ("def read(): return convert\nfrom config import *", [("config.py", 2)]),
+    ("def read(x=convert()): return convert\nfrom config import *", [("utils.py", 2), ("config.py", 2)]),
+    ("read = lambda: convert\nfrom config import *", [("config.py", 2)]),
+    ("items = (convert for _ in range(convert()))\nfrom config import *", [("utils.py", 2), ("config.py", 2)]),
+    ("first = convert()\nfrom config import *\nresult = convert\nagain = convert",
+     [("utils.py", 2), ("config.py", 4)]),
+    ("def read():\n    from utils import convert\n    return convert()\nfrom config import *\nresult = convert",
+     [("utils.py", 4), ("config.py", 6)]),
+])
+def test_star_import_call_and_read_order(tmp_path, reader, expected):
+    modules = [{"name": name, "owner": name, "paths": [f"{name}.py"]}
+               for name in ("utils", "config", "reader")]
+    (tmp_path / "utils.py").write_text("def convert(): return 2\n")
+    (tmp_path / "config.py").write_text("import math\n__all__ = ['convert']\nCOUNT = len(__all__)\nconvert = 64\n")
+    (tmp_path / "reader.py").write_text(f"from utils import convert\n{reader}\n")
+    found = find_callers(["utils.py", "config.py"], modules, tmp_path)
+    assert [(c["changed_file"], c["location"], c["symbol"]) for c in found] == [
+        (source, f"reader.py:{line}", "convert") for source, line in expected]
+
+
 @pytest.mark.parametrize("prefix, unrelated", [
     ("import math", "math.md"),
     ("import math", "math/README.md"),

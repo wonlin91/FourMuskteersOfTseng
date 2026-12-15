@@ -263,6 +263,40 @@ def test_caller_owner_is_asked_but_does_not_block(monkeypatch):
     assert api.requested == [["Carol"]]          # but Carol is still asked to look
 
 
+@pytest.mark.parametrize("approved", [False, True])
+@pytest.mark.parametrize("body, earlier_changed, expected", [
+    ("result = convert\nfrom config import *", False, []),
+    ("result = convert", False, []),
+    ("from config import *\nresult = convert", False, [("config.py", 3)]),
+    ("first = convert\nfrom config import *\nresult = convert", False, [("config.py", 4)]),
+    ("first = convert\nfrom config import *\nresult = convert", True, [("utils.py", 2), ("config.py", 4)]),
+    ("first = convert\nfrom config import *", True, [("utils.py", 2)]),
+])
+def test_star_import_reviewer_requests_follow_read_order(tmp_path, monkeypatch, approved,
+                                                        body, earlier_changed, expected):
+    monkeypatch.setattr("changesignal.main.REPO_ROOT", tmp_path)
+    modules = [{"name": "direct", "owner": "Direct", "paths": ["config.py", "utils.py"]},
+               {"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    (tmp_path / "config.py").write_text("import math\n__all__ = ['convert']\nconvert = 2\ncount = len(__all__)\n")
+    (tmp_path / "utils.py").write_text("convert = 9\nother = 2\n")
+    (tmp_path / "reader.py").write_text(f"from utils import convert\n{body}\n")
+    patches = {"config.py": "@@ -3 +3 @@\n-convert = 1\n+convert = 2\n",
+               "utils.py": "@@ -2 +2 @@\n-other = 1\n+other = 2\n"}
+    if earlier_changed:
+        patches["utils.py"] = "@@ -1,2 +1,2 @@\n-convert = 8\n-other = 1\n+convert = 9\n+other = 2\n"
+
+    api = FakeAPI([review("Direct", "APPROVED")] if approved else [])
+    result = reconcile(api, pr(changed_files=2), list(patches), "pull_request", modules, patches, write_card=False)
+    hits = [(c["changed_file"], c["location"], c["symbol"]) for c in result["affected"]
+            if c["kind"] == "possible_caller"]
+    assert hits == [(source, f"reader.py:{line}", "convert") for source, line in expected]
+    missing = [] if approved else ["Direct"]
+    requests = missing + (["Reader"] if expected else [])
+    assert api.requested == ([requests] if requests else [])
+    assert result["missing"] == missing
+    assert result["state"] == api.statuses[-1][1] == ("success" if approved else "pending")
+
+
 def test_callers_only_status_says_who_was_asked(monkeypatch):
     # #30: Alice changes her own module; only Carol's code calls it.
     import changesignal.main as main_mod
