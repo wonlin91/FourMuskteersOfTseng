@@ -105,28 +105,60 @@ def test_field_limit_applies_before_escaping():
     assert _plain("z" * 197 + "www.example.org", 200).endswith("ww…")
 
 
-def test_card_limit_keeps_owner_table_and_no_live_link(language):
-    notices = {
-        "en": "_The card was too long and has been cut._",
-        "zh-TW": "_影響卡太長，已截斷。_",
-    }
-    risk = "https://example.org [guide](docs/guide.md) ![chart](images/chart.png) @team"
-    draft = fake_client("risk", (risk + " ") * 7, copies=150)
-    md = build_card(PR, AFFECTED, client=draft)["markdown"]
+CUT_NOTICES = {
+    "en": "_The card was too long and has been cut._",
+    "zh-TW": "_影響卡太長，已截斷。_",
+}
+CARD_PAYLOAD = "https://example.org [guide](docs/guide.md) ![chart](images/chart.png) @team"
 
-    suffix = "\n\n" + notices[language]
-    assert md.endswith(suffix)
-    body = md.removesuffix(suffix)
-    assert len(body) == 60_000
-    assert len(md) < 65_536
-    assert not any(notice in body for notice in notices.values())
 
+def check_card_content(md):
     check_owner_rows(md)
     assert md.count("@") == 2
     assert r"https：//example.org \[guide\](docs/guide.md) \!\[chart\](images/chart.png) ＠team" in md
     assert "://" not in md
     # A pair of backslashes leaves the next bracket free to open a link or image.
     assert "[" not in md.replace(r"\\", "").replace(r"\[", "")
+
+
+def test_card_limit_keeps_owner_table_and_no_live_link(language):
+    draft = fake_client("risk", (CARD_PAYLOAD + " ") * 7, copies=150)
+    md = build_card(PR, AFFECTED, client=draft)["markdown"]
+
+    suffix = "\n\n" + CUT_NOTICES[language]
+    assert md.endswith(suffix)
+    body = md.removesuffix(suffix)
+    assert len(body) == 60_000
+    assert len(md) < 65_536
+    assert not any(notice in body for notice in CUT_NOTICES.values())
+    check_card_content(md)
+
+
+@pytest.mark.parametrize("size", [59_999, 60_000, 60_001])
+def test_card_truncation_boundary(language, size, monkeypatch):
+    def render(copies, padding=0):
+        client = fake_client("what_changed", CARD_PAYLOAD + "." * padding, copies=copies)
+        return build_card(PR, AFFECTED, client=client)["markdown"]
+
+    # Measure localized Markdown, then fill whole impact rows and a short remainder.
+    one_row = len(render(1))
+    row_size = len(render(2)) - one_row
+    extra_rows, padding = divmod(size - one_row, row_size)
+
+    # Raise the cap only for the reference render. Exercise the real limit below.
+    with monkeypatch.context() as reference:
+        reference.setattr("changesignal.card.MAX_CARD_CHARS", 65_536)
+        full = render(1 + extra_rows, padding)
+    assert len(full) == size
+    assert not any(notice in full for notice in CUT_NOTICES.values())
+
+    md = render(1 + extra_rows, padding)
+    if size == 60_001:
+        assert md == full[:60_000] + "\n\n" + CUT_NOTICES[language]
+    else:
+        assert md == full
+    # These near-limit cards still include the renderer's own task checkbox.
+    check_card_content(md.replace("- [ ] Aligned?", "", 1))
 
 
 def test_response_metadata_is_plain_even_on_fallback():
