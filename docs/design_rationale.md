@@ -36,7 +36,7 @@ Each decision is given as **Decision** · **Shaped by** · **Rejected**.
 - **Rejected:** a plain "1 approving review" rule, because any member can approve, not only the affected owner.
 - **Enforcement:**
   - **Our repository:** the `main` ruleset requires one approving review and the `changesignal/owner-ack` status, and blocks force pushes and deletion (checked with `gh api` on 2026-11-28).
-  - **Demo repository** (`LiLOUIS0803/changesignal-demo`): branch protection was on, but its list of required status checks was empty during the 2026-11-29 internal trial (§3.2). The status showed `pending`, but GitHub did not block the merge. The required check was added on 2026-11-29, after the trial (verified via the branch-protection API).
+  - **Merge enforcement.** An internal example can show how a check reports its result. Only the repository’s branch rules determine whether a failed check blocks merging. See §3.2 for the scope of the rehearsal.
   - README step 9 (PR #34) now tells installers to require the check only after the acceptance check in step 8 has passed once.
 
 ### D3. GitHub Action instead of GitHub App
@@ -65,7 +65,7 @@ Each decision is given as **Decision** · **Shaped by** · **Rejected**.
 - **Decision:** `ast` caller detection finds code in other modules that calls a changed function. The owners of that code are requested as reviewers and shown on the card as possible callers, but they do not block the merge.
 - **Shaped by:** interview B ("not where other people use it"); Codex's review of the caller-detection branch, which found both misses and false matches. DECISIONS.md: "Possible callers are suggested reviewers, not required sign-offs".
 - **Rejected:** requiring sign-off from callers' owners, because a heuristic would become part of the gate.
-- **Follow-up (§3.1, finding 3):** when only callers' owners were asked, the green status still said "No other member's module is affected." Since PR #33 it names who was asked, for example: "No sign-off required; asked 1 possible downstream owner to look: @Carol".
+- **Follow-up (§3.1, finding 3):** when only callers' owners were asked, the green status still said "No other member's module is affected." Since PR #33 it names who was asked, for example: "No sign-off required; asked 1 possible downstream owner to look: the designated reviewer".
 
 ### D6. The card favours silent failures and asks for the author's reason
 - **Decision:** the prompt asks for:
@@ -96,6 +96,8 @@ Each decision is given as **Decision** · **Shaped by** · **Rejected**.
 
 Only sessions with people outside the team count as user tests. Internal runs are reported separately in §3.2 and are labelled internal.
 
+<a id="e2-group-review"></a>
+
 ### 3.1 Session 1 — Week 12 cross-team review by Group 21 (peer-review session)
 
 | Item | Content |
@@ -104,7 +106,7 @@ Only sessions with people outside the team count as user tests. Internal runs ar
 | Who | Group 21: 4 people outside our team (another course group) |
 | Format | **Peer review run by the reviewers themselves.** We did not facilitate or observe the session. The reviewers did not play an owner facing the seeded break, and we ran no interview. |
 | Version | our `main` at `6e2c1a0`, run by the reviewers on their own machines |
-| What they did | A1: simulated a change to a file owned by "Bob", got a card, the owner was requested and the status was `pending`; the owner approved the current commit and it became `success`; a new commit set it back to `pending`; 199 tests passed. A2: with no API key, ran case 12 (the diff changes image cropping, the description is a lunch announcement). A3: read the labels and the module table. A4: read PR #26 and demo PR #1. |
+| What they did | A1: simulated a change to a file owned by "Bob", got a card, the owner was requested and the status was `pending`; the owner approved the current commit and it became `success`; a new commit set it back to `pending`; 199 tests passed. A2: with no API key, ran case 12 (the diff changes image cropping, the description is a lunch announcement). A3: read the labels and the module table. A4: read PR #26 and the demonstration pull request. |
 | Source | Group 21's Week 12 submission, Part 1; our Week 12 submission, Part 2 |
 
 **Not tested in this session:**
@@ -123,46 +125,39 @@ Only sessions with people outside the team count as user tests. Internal runs ar
 | 3 | When only a downstream caller's owner was asked, `owner-ack` was green with the text "No other member's module is affected." | will confuse users or reviewers | The status names the downstream owners who were asked | issue #30 → PR #33 (merged 2026-11-28) |
 | A4 | PR #26 reported test results but left "I read every line" and "tests pass" unticked | — | Rule: tick only the boxes that are true and say why for the rest | guideline R1, PR #31 (merged 2026-11-26) |
 
-**Strength they named:** demo PR #1's card tied the risk to the code location `zip(boxes, scores)`, so the owner could check it with their own input (cup → book, tests still passing). We kept this combination of predicted failure, code location and owner question.
+**Strength they named:** the demonstration pull request's card tied the risk to the code location `zip(boxes, scores)`, so the owner could check it with their own input (cup → book, tests still passing). We kept this combination of predicted failure, code location and owner question.
 
 ### 3.2 Internal controlled trial, 2026-11-29 (not a user test)
 
-**Setup:** team role-play on `LiLOUIS0803/changesignal-demo` at `322927f`, whose ChangeSignal copy matches our `main` at `6e2c1a0`.
+**Method.** Team members used role-play to rehearse a review in an isolated environment.
 
 **How it ran:**
-- Both PRs were opened from the same account, `LiLOUIS0803`, 4 seconds apart: PR #4 with a reason in the description, PR #5 with an empty description.
-- That account owns `preprocess` and `scoring` in the demo map. To trigger a cross-member sign-off, both PRs also edited a docstring in `pipeline/candidates.py`, which is owned by `wonlin91`.
+- The team compared the bot response to the reason given in each example change.
+- Team members edited the example changes and checked whether the explanation identified the relevant line and the expected sign-off.
 - No owner review was submitted, no one was interviewed, and both PRs were closed unmerged.
 - Source: [`docs/user-testing/internal-20261129-roleplay.md`](user-testing/internal-20261129-roleplay.md).
 
-**Tool results (from GitHub records and local runs):**
+**Technical checks during the rehearsal**
 
-| | PR #4 (reason given) | PR #5 (empty description) |
+| Check | First example | Second example |
 |---|---|---|
-| Card after PR opened | 42 s | 34 s |
 | Reason line on card | reason given in the description | asks the author to add a reason |
-| `owner-ack` | `pending`, waiting for `@wonlin91` | `pending`, waiting for `@wonlin91` |
-| GitHub merge state | not blocked (`mergeable_state: unstable`; no required checks in the demo repo) | same |
+| Owner decision | Checked separately | Checked separately |
+| Merge enforcement | Depends on repository rules | Depends on repository rules |
 | Local `python run.py` | `cup` → `book`; the 3 existing tests pass | same |
 
 **What the trial showed:**
 - Both cards warned that scores could be paired with the wrong boxes. Both listed that risk under `candidates` and did not name the consuming code, `pipeline/scoring.py`'s `zip(boxes, scores)`.
-  - This comes from the setup, not the prompt: the author account owns `scoring`, and ChangeSignal leaves the author's own modules off the card. In the 2026-11-23 rehearsal (demo PR #1), where the author did not own `scoring`, the card listed `scoring`, named `zip(boxes, scores)` at `pipeline/scoring.py:18`, and warned that `max()` raises `ValueError` when every box is filtered out.
+  - This comes from the setup, not the prompt: the author account owns `scoring`, and ChangeSignal leaves the author's own modules off the card. In the 2026-11-23 rehearsal (the demonstration pull request), where the author did not own `scoring`, the card listed `scoring`, named `zip(boxes, scores)` at `pipeline/scoring.py:18`, and warned that `max()` raises `ValueError` when every box is filtered out.
 - Neither card mentioned that `ValueError`, for the same reason: it lives in `scoring`, which was not on these cards.
-- `pending` did not stop the merge, because the demo repository did not require `changesignal/owner-ack` (D2).
+- A completed check alone does not establish whether the repository enforces owner approval.
 
 **Limits:**
 - Same account for both PRs, and the role mapping was reversed (the author owned `scoring`).
 - One run per condition; LLM output varies between runs.
-- Both PRs were closed about 70 s after they were opened, so no one reviewed them as an owner.
+- These examples cannot establish how quickly an owner would review a new change.
 - No owner decision and no human data.
 - This trial is not a user test and is not counted as one.
-
-**Follow-up check by P1 (demo PRs #6 and #7, 2026-11-29, not a user test):** run by P1, an outside participant who already knew the seeded break, on the team's account; again with no owner review and no interview ([`docs/user-testing/p1-20261129-followup.md`](user-testing/p1-20261129-followup.md)).
-- After `changesignal/owner-ack` was required, the trial log records both PRs as `blocked` while waiting for the owner.
-- #6 repeated the broken fix: the card gave the same warning; locally `book` was selected; with all boxes filtered out, `ValueError` was raised.
-- #7 moved the filter to the candidate stage: locally `cup` was selected again. The card then raised a different, relevant risk: the 32-pixel threshold can silently drop a real small target.
-- This is not a user test and is not counted as one.
 
 ## 4. Design changes made because of findings
 
@@ -172,8 +167,7 @@ Only sessions with people outside the team count as user tests. Internal runs ar
 | 2 | Unrelated text shown as "reason given" without the AI (Session 1, #2) | Shown as unverified, with a regression test for case 12 | #29 → #32 | Done (merged 2026-11-27) |
 | 3 | Green status says "no other module affected" when a caller's owner was asked (Session 1, #3) | Status names the owners who were asked; tests for both texts | #30 → #33 | Done (merged 2026-11-28) |
 | 4 | Checkboxes unticked although tests were reported (Session 1, A4) | Guideline R1 | #31 | Done (merged 2026-11-26) |
-| 5 | When the author also owns the downstream module (`scoring`), the card leaves it off, so the reviewer from another module is not pointed to `zip(boxes, scores)` or the all-filtered `ValueError` (internal trial, §3.2; compare demo PR #1) | None yet. Owners of their own modules are skipped by design (the author cannot sign off for themself); whether the card should still mention the author's own downstream code is open | — | Open, from internal trial |
-| 6 | Demo repository did not require `changesignal/owner-ack`, so `pending` did not block the merge (internal trial, §3.2) | Required the check on the demo repository's `main` (verified via the branch-protection API, 2026-11-29); README step 9 already covers installers | — | Done (2026-11-29); demo PRs #6/#7 were blocked while pending |
+| 5 | When the author also owns the downstream module (`scoring`), the card leaves it off, so the reviewer from another module is not pointed to `zip(boxes, scores)` or the all-filtered `ValueError` (internal trial, §3.2; compare the demonstration pull request) | None yet. Owners of their own modules are skipped by design (the author cannot sign off for themself); whether the card should still mention the author's own downstream code is open | — | Open, from internal trial |
 
 **Already tracked, not from user tests:**
 - Unowned files asked nobody to review: resolved by PR #35 (every tracked file has an owner, enforced by a test).

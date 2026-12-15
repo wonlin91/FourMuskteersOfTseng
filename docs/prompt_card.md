@@ -88,12 +88,12 @@ Without the AI, the reason line comes from `reason.py`: if the description has n
 |---|---|---|
 | 1 | Two risks for one module written as two impact entries (lockout and credential exposure). Fixed in the prompt. | Case 13, prompt suite run `20261124-021434.md`; PR #26 |
 | 2 | Without the AI, an unrelated description (case 12, a lunch announcement) was shown as "reason given". Fixed in `card.py`/`reason.py` (`unverified`). | Group 21 Week 12 review, finding 2; issue #29; PR #32 |
-| 3 | The risk was listed under `candidates`, and the card did not name the line that breaks (`scoring.py`, `zip(boxes, scores)`). In this trial the PR author owned `scoring`, so that module was not on the card. | Internal trial on the demo repo, 2026-11-29 (demo PRs #4, #5); team members only, not a user test |
-| 4 | The card did not mention that `select_best` raises `ValueError` when every box is filtered out; that code is also in `scoring`, which was off the card. When the author did not own `scoring` (demo PR #1, 2026-11-23), the card named `zip(boxes, scores)` at `pipeline/scoring.py:18` and this `ValueError`. | Same internal trial, 2026-11-29; compare demo PR #1 |
+| 3 | Check whether the explanation identifies the risky line in the example change. | Internal technical rehearsal only. See E4 in the evaluation report. |
+| 4 | Compare the explanation with the code and require support for any conclusion about author intent. | The example illustrates a prompt limitation. It cannot establish author intent. |
 
 Not yet measured: wrong or missing modules reported by owners in user tests.
 
 ## 10. Cost and latency
 
 - Cost: not measured per card. `evals/README.md` estimates US$1–2 for one full prompt-suite run (12 calls; case 08 sends about 150,000 characters).
-- Latency (PR opened → card comment, includes the Actions runner start): 33 s on demo PR #1 (2026-11-23, `evals/session_metrics.py`); 42 s and 34 s on demo PRs #4 and #5 (internal trial, 2026-11-29). LLM time alone is not recorded.
+- The metrics utility describes repository events. These events do not measure usability.

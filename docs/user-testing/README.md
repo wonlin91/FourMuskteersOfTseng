@@ -1,13 +1,12 @@
-# User-testing raw records
+# User testing materials
 
 Use the evidence IDs below to find the corresponding entries in the [evaluation report](../evaluation_report.md).
 
 | File | Evaluation report | Counted as a user test? |
 |---|---|---|
 | [internal-20261129-roleplay.md](internal-20261129-roleplay.md) | E4: reason vs. empty description | No (internal) |
-| [p1-20261129-followup.md](p1-20261129-followup.md) | E6: broken fix vs. corrected fix, run by P1 | No (P1 is outside the team but already knew the seeded break) |
 
-E2 records a group review. E6 records a follow-up with P1 from outside the team. Neither entry documents a new, independent task test.
+E2 is a group review. See [the design rationale, §3.1](../design_rationale.md#e2-group-review) for the corresponding decisions. The internal role-play in E4 is a separate technical rehearsal.
 
 ## Planned procedure
 

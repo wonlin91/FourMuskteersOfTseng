@@ -4,20 +4,20 @@
 
 **需要的人：**
 - 1 位**組外**受測者，扮演「模組負責人」（`preprocess`、`scoring` 的負責人）。
-- 你：用 `LiLOUIS0803` 開作者 PR，並擔任主持人兼記錄員。
+- 主持人負責說明範例及記錄檢查步驟。
 
-**需要的電腦：** 1 台，登入 `LiLOUIS0803`。
+- 使用練習環境，不要求參與者登入私人帳號。
 
-**單一帳號的限制（報告會照實寫）：** GitHub 不讓作者審查自己的 PR，所以受測者把審查決定寫成 **PR 留言**，不是正式的 Approve／Request changes。ChangeSignal 會邀請 `wonlin91`，受測者是代替這位負責人看卡片。
+- 以模擬的變更作者與審查者角色說明核准流程。正式的負責人核准須由本人完成。
 
 ---
 
 ## 0. 開始前（你，5 分鐘，受測者還沒到）
 
-1. 確認 demo repo 的 `main` 已經把 `changesignal/owner-ack` 設為必要檢查（2026-11-29 已設定）。
-2. **先合併負責人設定**：打開 `https://github.com/LiLOUIS0803/changesignal-demo/compare/main...session2-owner-swap` → Create pull request → 等 `changesignal/owner-ack` 變綠 → Merge。合併後 `preprocess`、`scoring` 歸 `wonlin91`，`candidates` 歸你。
-3. 作者分支 `session2-skip-small` 已經在 demo repo 上，只修改 `pipeline/preprocess.py`：跳過小於 32×32 的框。
-4. 關掉還開著的 demo PR #8，避免受測者看到。
+1. 確認練習環境已有範例變更，並能顯示自動檢查結果和核准狀態。
+2. 準備獨立的練習環境，使用虛構的變更內容和核准狀態。不要直接引用真實活動。
+3. 作者分支 `session2-skip-small` 已經在 練習環境 上，只修改 `pipeline/preprocess.py`：跳過小於 32×32 的框。
+4. 以練習範例示範如何核對修改理由及程式碼。
 5. 準備好下面的「記錄表」和計時器。
 
 ## 1. 開場（2 分鐘）——照念
@@ -34,9 +34,9 @@
 
 ## 3. 你開作者 PR（2 分鐘，受測者不看）
 
-1. 打開 `https://github.com/LiLOUIS0803/changesignal-demo/compare/main...session2-skip-small`
+1. 開啟事先準備的練習範例，閱讀變更說明和程式碼差異。
 2. 按 **Create pull request**。標題寫「Skip small regions」，說明寫一句「Small regions make similarity scores unstable.」。
-3. 記下開 PR 的時間。約 30–60 秒後會出現影響卡片，`wonlin91` 被邀請審查。
+3. 查看範例中的審查狀態，說明自動檢查與負責人核准有何差別。
 
 ## 4. 受測者審查（最多 12 分鐘）
 

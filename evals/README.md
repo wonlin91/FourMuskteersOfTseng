@@ -85,12 +85,11 @@ the card owner (yixiang0706), who fixes the prompt and re-runs; the two reports 
 
 # Session metrics from GitHub records
 
-`session_metrics.py` turns the GitHub history of PRs (user tests on the demo repo, and our own
-PRs) into a table for the evaluation report. Issue #14.
+For a local example, select only a pull request you have permission to inspect. Keep the generated output private.
 
 ```bash
 export GH_TOKEN=...      # PowerShell: $env:GH_TOKEN = "..."   (or log in with `gh auth login`)
-python evals/session_metrics.py --repo LiLOUIS0803/changesignal-demo            # every PR
+python evals/session_metrics.py --help
 python evals/session_metrics.py --repo wonlin91/FourMuskteersOfTseng --pr 8     # one PR
 ```
 
