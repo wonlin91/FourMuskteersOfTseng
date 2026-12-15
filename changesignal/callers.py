@@ -51,7 +51,7 @@ Known limits (results are "possible" callers, not proof, and some callers are mi
 - A caller file is attributed to the first module whose path matches it; with overlapping
   paths (`pkg/` and `pkg/report.py`) the more specific owner may not be suggested.
 - Module and class bodies follow import order without tracking which branches run.
-  Class-local shadowing covers direct imports, simple assignments and definitions.
+  Shadowing covers direct imports, simple assignments, definitions and name deletions.
   Deferred bodies share an import map: functions importing different `load`s can hide each other.
 Because of these limits, owners of possible callers are asked to review but are NOT required
 to sign off; only owners of touched paths are (see main.reconcile and CP1's human-AI boundary).
@@ -210,7 +210,7 @@ def _changed_symbols(tree, touched):
 
 
 def _assigned_names(node):
-    """Plain names a top-level `Assign` / `AnnAssign` binds: `X = 1`, `X: int = 1`, `A, B = 1, 2`,
+    """Plain names an assignment binds or a `del` removes: `X = 1`, `X: int = 1`, `A, B = 1, 2`,
     `A = B = 1`. A bare annotation (`X: int`) binds nothing. Dunder names (`__all__`) are
     skipped. Attribute and item targets (`CONFIG["k"] = 1`) are not names."""
     if isinstance(node, ast.AnnAssign):
@@ -376,7 +376,7 @@ def _calls_to_targets(tree, path, targets):
     def scan(statements, aliases, names, *, in_class=False):
         for kind, nodes in groupby(_module_nodes(statements, nested), _node_kind):
             if kind == "import":
-                _bind_imports(nodes, package, targets, aliases, names, in_class=in_class)
+                _bind_imports(nodes, package, targets, aliases, names, rebind=in_class)
             elif kind == "comprehension":
                 for comp in nodes:
                     # Only the first iterable sees the surrounding class namespace.
@@ -386,7 +386,7 @@ def _calls_to_targets(tree, path, targets):
             elif kind == "class":
                 for cls in nodes:
                     yield from _uses([cls], targets, aliases, names)  # decorators
-                    yield from scan_class(cls)
+                    yield from scan_body(cls.body, in_class=True)
             else:
                 yield from _uses(nodes, targets, aliases, names)
 
@@ -403,21 +403,32 @@ def _calls_to_targets(tree, path, targets):
         result = [comp.key, comp.value] if isinstance(comp, ast.DictComp) else [comp.elt]
         yield from scan(result, aliases, names)
 
-    def scan_class(cls):
+    def scan_body(statements, *, in_class=False):
         # Nested classes look up globals, not enclosing class attributes.
-        aliases, names = module_aliases.copy(), module_names.copy()
-        for stmt in cls.body:
-            yield from scan([stmt], aliases, names, in_class=True)
+        aliases, names = module_aliases, module_names
+        if in_class:
+            aliases, names = aliases.copy(), names.copy()
+        for stmt in statements:
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                _bind_imports([stmt], package, targets, aliases, names, rebind=True)
+                continue
+            yield from scan([stmt], aliases, names, in_class=in_class)
             # Evaluate the RHS and definition defaults before hiding the old name.
-            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.Delete)):
                 for name in _assigned_names(stmt):
                     _hide(name, aliases, names)
+                    if in_class and isinstance(stmt, ast.Delete):
+                        # Removing a class attribute exposes only the current global.
+                        if name in module_names:
+                            names[name] = module_names[name]
+                        aliases.update((key, target) for key, target in module_aliases.items()
+                                       if key.partition(".")[0] == name)
             elif isinstance(stmt, (*FUNCTION_NODES, ast.ClassDef)):
                 _hide(stmt.name, aliases, names)
             elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
                 _hide(stmt.target.id, aliases, names)
 
-    yield from scan(tree.body, module_aliases, module_names)
+    yield from scan_body(tree.body)
     if nested:
         # Use final module bindings plus the existing approximation for local
         # imports in deferred bodies. Class imports are not globals for methods.
@@ -490,12 +501,12 @@ def _imported_methods(names, targets):
     return methods
 
 
-def _bind_imports(nodes, package, targets, module_aliases, names, *, in_class=False):
+def _bind_imports(nodes, package, targets, module_aliases, names, *, rebind=False):
     """Update local module and symbol bindings for a sequence of imports."""
     for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if in_class:
+                if rebind:
                     local = alias.asname or alias.name.partition(".")[0]
                     _hide(local, module_aliases, names, keep_package=alias.asname is None)
                 for target in targets:
@@ -510,7 +521,7 @@ def _bind_imports(nodes, package, targets, module_aliases, names, *, in_class=Fa
                 continue
             for alias in node.names:
                 local = alias.asname or alias.name
-                if in_class:
+                if rebind:
                     _hide(local, module_aliases, names)
                 if f"{source}.{alias.name}" in targets:  # from a import b (b is the module)
                     module_aliases[local] = f"{source}.{alias.name}"

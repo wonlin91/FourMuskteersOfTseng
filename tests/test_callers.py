@@ -476,6 +476,37 @@ def test_class_sibling_imports(tmp_path, reader, hit):
         [("reader.py:4", "pkg/a.py", "X")] if hit else [])
 
 
+@pytest.mark.parametrize("prefix, local, expected", [
+    ("from config import X", "X = 7\n    del X", True),
+    ("from config import X", "X = 7", False),
+    ("from config import X\nX = 0", "X = 7\n    del X", False),
+    ("from config import X\ndel X", "X = 7\n    del X", False),
+    ("from config import X\nfrom other import X", "X = 7\n    del X", False),
+    ("from config import X", "X, y = 7, 8\n    del (X, y)", True),
+    ("from config import X", "X = [1]\n    del X[0]", False),
+    ("from config import X", "X = 7\n    del X\n    X = 8", False),
+])
+def test_class_delete_uses_current_global(tmp_path, prefix, local, expected):
+    (tmp_path / "config.py").write_text("X = 2\n")
+    source = f"{prefix}\nclass C:\n    {local}\n    result = X\n"
+    (tmp_path / "reader.py").write_text(source)
+    modules = [{"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    found = find_callers(["config.py"], modules, tmp_path)
+    hits = [(c["location"], c["changed_file"], c["symbol"]) for c in found]
+    assert hits == ([(f"reader.py:{len(source.splitlines())}", "config.py", "X")] if expected else [])
+
+
+@pytest.mark.parametrize("prefix", ["", "import math\n"])
+def test_direct_rebinding_after_star_import(tmp_path, prefix):
+    modules = [{"name": name, "owner": name, "paths": [f"{name}.py"]}
+               for name in ("utils", "config", "reader")]
+    (tmp_path / "utils.py").write_text("def convert(): return 2\n")
+    (tmp_path / "config.py").write_text(f"{prefix}__all__ = ['convert']\nCOUNT = len(__all__)\nconvert = 64\n")
+    (tmp_path / "reader.py").write_text(
+        "from utils import convert\nfrom config import *\nconvert = 0\nresult = convert\n")
+    assert find_callers(["utils.py", "config.py"], modules, tmp_path) == []
+
+
 @pytest.mark.parametrize("prefix, unrelated", [
     ("import math", "math.md"),
     ("import math", "math/README.md"),

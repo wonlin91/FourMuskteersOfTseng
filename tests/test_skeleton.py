@@ -273,6 +273,13 @@ def test_caller_owner_is_asked_but_does_not_block(monkeypatch):
     ("first = convert\nfrom config import *", True, [("utils.py", 2)]),
     ("class C: result = convert\nfrom config import *", False, []),
     ("class C: result = convert\nfrom config import *\nresult = convert", True, [("utils.py", 2), ("config.py", 4)]),
+    ("from config import *\nconvert = 0\nresult = convert", False, []),
+    ("from config import *\nconvert: int = 0\nresult = convert", False, []),
+    ("from config import *\nconvert: int\nresult = convert", False, [("config.py", 4)]),
+    ("from config import *\nconvert = convert + 1\nresult = convert", False, [("config.py", 3)]),
+    ("from config import *\nfirst = convert\nconvert = 0\nresult = convert", False, [("config.py", 3)]),
+    ("from config import *\nconvert = 0\nfrom config import convert\nresult = convert", False, [("config.py", 5)]),
+    ("from config import *\nconvert = 0\nfrom utils import convert\nresult = convert", True, [("utils.py", 5)]),
 ])
 def test_star_import_reviewer_requests_follow_read_order(tmp_path, monkeypatch, approved,
                                                         body, earlier_changed, expected):
@@ -300,11 +307,15 @@ def test_star_import_reviewer_requests_follow_read_order(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("approved", [False, True])
-@pytest.mark.parametrize("source, symbol, reader", [
-    ("config.py", "convert", "from config import convert\nclass C:\n    convert = 7\n    xs = [convert for _ in (0,)]"),
-    ("pkg/a.py", "X", "class C:\n    import pkg.a\n    import pkg.b\n    result = pkg.a.X"),
+@pytest.mark.parametrize("source, symbol, reader, line", [
+    ("config.py", "convert", "from config import convert\nclass C:\n    convert = 7\n    xs = [convert for _ in (0,)]", 4),
+    ("pkg/a.py", "X", "class C:\n    import pkg.a\n    import pkg.b\n    result = pkg.a.X", 4),
+    ("pkg/a.py", "X", "import pkg.a\nclass C:\n    import pkg.b as pkg\n    del pkg\n    result = pkg.a.X", 5),
+    ("pkg/a.py", "X", "import pkg.a\nclass C:\n    import pkg.b as pkg\n    result = pkg.a.X", None),
+    ("pkg/a.py", "X", "import pkg.a\ndel pkg\nclass C:\n    import pkg.b as pkg\n    del pkg\n    result = pkg.a.X", None),
+    ("pkg/a.py", "X", "import pkg.a\npkg = 0\nclass C:\n    import pkg.b as pkg\n    del pkg\n    result = pkg.a.X", None),
 ])
-def test_class_reader_requests(tmp_path, monkeypatch, approved, source, symbol, reader):
+def test_class_reader_requests(tmp_path, monkeypatch, approved, source, symbol, reader, line):
     monkeypatch.setattr("changesignal.main.REPO_ROOT", tmp_path)
     modules = [{"name": "direct", "owner": "Direct", "paths": [source]},
                {"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
@@ -320,9 +331,11 @@ def test_class_reader_requests(tmp_path, monkeypatch, approved, source, symbol, 
     result = reconcile(api, pr(), [source], "pull_request", modules, patches, write_card=False)
     hits = [(c["location"], c["changed_file"], c["symbol"]) for c in result["affected"]
             if c["kind"] == "possible_caller"]
-    assert hits == [("reader.py:4", source, symbol)]
-    assert api.requested == ([["Reader"]] if approved else [["Direct", "Reader"]])
-    assert result["missing"] == ([] if approved else ["Direct"])
+    assert hits == ([(f"reader.py:{line}", source, symbol)] if line else [])
+    missing = [] if approved else ["Direct"]
+    requests = missing + (["Reader"] if line else [])
+    assert api.requested == ([requests] if requests else [])
+    assert result["missing"] == missing
     assert result["state"] == api.statuses[-1][1] == ("success" if approved else "pending")
 
 
