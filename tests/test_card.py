@@ -264,3 +264,39 @@ def test_ascii_api_warning_is_bounded_and_redacted(monkeypatch, size):
     assert secret not in warning and secret not in md
     assert "AI summary unavailable (API error: APIConnectionError)" in md
     assert "| preprocess | @bob" in md
+
+
+@pytest.mark.parametrize("encoding, name, snow", [
+    ("ascii", r"\u96eaError", r"\u96ea"),
+    ("utf-8", "雪Error", "雪"),
+])
+@pytest.mark.parametrize("size", [500, 501])
+def test_unicode_exception_warning(monkeypatch, encoding, name, snow, size):
+    class 雪Error(Exception):
+        pass
+
+    secret = "synthetic-key"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+    stream = io.TextIOWrapper(io.BytesIO(), encoding=encoding, errors="strict", newline="\n")
+    monkeypatch.setattr("sys.stdout", stream)
+    expected = f"bad *** ::error::{snow}"
+    padding = "x" * (size - len(expected))
+    err = 雪Error(f"bad {secret}\r\n::error::雪{padding}")
+    md = build_card(PR, AFFECTED, FakeClient(error=err))["markdown"]
+    stream.flush()
+    warning = stream.buffer.getvalue().decode(encoding)
+    detail = expected + padding
+    if size > 500:
+        detail = detail[:497] + "..."
+    assert warning == f"::warning::AI card draft failed unexpectedly: {name}: {detail}\n"
+    assert secret not in warning and secret not in md
+    assert "AI summary unavailable (unexpected error: 雪Error)" in md and "| preprocess | @bob" in md
+
+
+def test_dynamic_exception_name_is_one_line_and_redacted(monkeypatch, capsys):
+    secret = "synthetic-key"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+    error = type(f"Custom\r\n::error::{secret}", (Exception,), {})
+    md = build_card(PR, AFFECTED, FakeClient(error=error("failed")))["markdown"]
+    assert capsys.readouterr().out == "::warning::AI card draft failed unexpectedly: Custom ::error::***: failed\n"
+    assert secret not in md and "| preprocess | @bob" in md

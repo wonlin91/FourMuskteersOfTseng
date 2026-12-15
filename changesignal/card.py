@@ -139,22 +139,32 @@ def ai_draft(pr, affected, client=None):
             api_error = False
         reason = "API error" if api_error else "unexpected error"
         warning = "Claude API call failed" if api_error else "AI card draft failed unexpectedly"
-        _warn(f"{warning}: {type(e).__name__}: ", e)
-        return None, f"{reason}: {type(e).__name__}"
+        name = _redact(type(e).__name__)
+        _warn(f"{warning}: {name}: ", e)
+        return None, f"{reason}: {name}"
 
 
-def _warn(prefix, detail):
+def _warn(prefix, detail, limit=500):
     """A diagnostic failure must never replace the original fallback reason."""
+    import sys
+
     try:
-        print(f"::warning::{prefix}{_redact(detail)}")
+        encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+
+        def escape(text):
+            return text.encode(encoding, "backslashreplace").decode(encoding)
+
+        # The exception name can also be Unicode. Only the escaped detail is capped.
+        text = escape(_redact(detail))
+        if len(text) > limit:
+            text = text[:limit - 3] + "..."
+        print(f"::warning::{escape(prefix)}{text}")
     except Exception:  # noqa: BLE001 - the log stream may be unusable
         pass
 
 
-def _redact(e, limit=500):
-    """Format the warning detail for the Action log with the API key replaced by ***."""
-    import sys
-
+def _redact(e):
+    """Keep diagnostic text on one line and replace the API key with ***."""
     try:
         text = str(e)
     except Exception:  # noqa: BLE001 - a broken __str__ must not crash the fallback
@@ -162,11 +172,7 @@ def _redact(e, limit=500):
     key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
     if key:
         text = text.replace(key, "***")
-    text = " ".join(text.split())  # one line, so it cannot start a new workflow command
-    # Escape unsupported characters before measuring the final one-line message.
-    encoding = getattr(sys.stdout, "encoding", None) or "ascii"
-    text = text.encode(encoding, "backslashreplace").decode(encoding)
-    return text[:limit - 3] + "..." if len(text) > limit else text
+    return " ".join(text.split())
 
 
 def _ai_draft(pr, affected, client):
