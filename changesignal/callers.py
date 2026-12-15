@@ -43,8 +43,9 @@ Known limits (results are "possible" callers, not proof, and some callers are mi
   not define one. On the reader side, `NAME += 1` reads the old value. Every read counts,
   even where the caller has shadowed the name with a local variable.
 - Star imports use a literal list/tuple of strings in `__all__`, or public names when absent.
-  For dynamic exports we keep earlier imports and consider other changed names possible
-  exports. This may miss an override or report a name that is not actually exported.
+  Extra reads can make exports uncertain, except simple module-level length checks before
+  code that could shadow `len`. For uncertain exports we keep earlier imports and consider
+  other changed names possible exports. This may miss an override or suggest an unexported name.
 - A caller file is attributed to the first module whose path matches it; with overlapping
   paths (`pkg/` and `pkg/report.py`) the more specific owner may not be suggested.
 - Imports are tracked per file, not per function: two functions importing different `load`s
@@ -229,6 +230,33 @@ def _constant_names(tree):
     return names
 
 
+def _export_length_reads(tree):
+    """Recognize only direct builtin len(__all__) in a simple module prefix.
+
+    Stop at any statement that could bind len or run arbitrary code, including imports.
+    Other uses of __all__ are still checked across the entire tree.
+    """
+    bound = False
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+            continue  # module docstring
+        if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id != "len"):
+            return
+        value = stmt.value
+        if isinstance(value, ast.Constant):
+            continue
+        if isinstance(value, (ast.List, ast.Tuple)) and all(isinstance(e, ast.Constant) for e in value.elts):
+            if stmt.targets[0].id == "__all__":
+                bound = True
+            continue
+        if not (bound and isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                and value.func.id == "len" and not value.keywords and len(value.args) == 1
+                and isinstance(value.args[0], ast.Name) and value.args[0].id == "__all__"):
+            return
+        yield value.args[0]
+
+
 def _star_exports(tree, symbols):
     """Changed top-level names visible to `import *`, or None for uncertain exports.
 
@@ -236,10 +264,11 @@ def _star_exports(tree, symbols):
     """
     names = {symbol.partition(".")[0] for symbol in symbols}
     uses = []
+    length_reads = set(_export_length_reads(tree))
     for node in ast.walk(tree):
         if isinstance(node, ast.alias) and (node.asname or node.name) == "__all__":
             return None  # imported from another module
-        if isinstance(node, ast.Name) and node.id == "__all__":
+        if isinstance(node, ast.Name) and node.id == "__all__" and node not in length_reads:
             uses.append(node)
     if not uses:
         return {name for name in names if not name.startswith("_")}

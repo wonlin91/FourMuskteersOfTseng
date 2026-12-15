@@ -269,22 +269,47 @@ def test_augmented_assignment_reads_the_imported_value(tmp_path, binding, ref):
     assert (found["symbol"], found["location"]) == ("MIN_SIZE", "pipeline/scoring.py:2")
 
 
+def _convert_hits(tmp_path, config, binding, expression):
+    modules = [{"name": name, "owner": name, "paths": [f"{name}.py"]}
+               for name in ("utils", "config", "reader")]
+    (tmp_path / "utils.py").write_text("def convert(): return 2\n")
+    (tmp_path / "config.py").write_text(config)
+    (tmp_path / "reader.py").write_text(
+        f"from utils import {binding}\nfrom config import *\nresult = {expression}\n")
+    patches = {"utils.py": edit(1), "config.py": edit(len(config.splitlines()))}
+    found = find_callers(list(patches), modules, tmp_path, patches)
+    return [(c["location"], c["changed_file"], c["symbol"]) for c in found]
+
+
 @pytest.mark.parametrize("config, binding, ref", [
     ("__all__ = ['OTHER']\nOTHER = 1\nconvert = 64\n", "convert", "convert"),
     ("_convert = 64\n", "convert as _convert", "_convert"),
     ("__all__ = list()\nconvert = 64\n", "convert", "convert"),
 ])
 def test_star_import_preserves_explicit_source(tmp_path, config, binding, ref):
-    modules = [{"name": name, "owner": name, "paths": [f"{name}.py"]}
-               for name in ("utils", "config", "reader")]
-    (tmp_path / "utils.py").write_text("def convert(): return 2\n")
-    (tmp_path / "config.py").write_text(config)
-    (tmp_path / "reader.py").write_text(
-        f"from utils import {binding}\nfrom config import *\nresult = {ref}()\n")
-    patches = {"utils.py": edit(1), "config.py": edit(len(config.splitlines()))}
-    found = find_callers(list(patches), modules, tmp_path, patches)
-    assert [(c["location"], c["changed_file"], c["symbol"]) for c in found] == [
-        ("reader.py:3", "utils.py", "convert")]
+    assert _convert_hits(tmp_path, config, binding, f"{ref}()") == [("reader.py:3", "utils.py", "convert")]
+
+
+@pytest.mark.parametrize("read", ["", "COUNT = len(__all__)\n"])
+def test_star_import_overrides_function_with_exported_constant(tmp_path, read):
+    config = f"__all__ = ['convert']\n{read}convert = 64\n"
+    assert _convert_hits(tmp_path, config, "convert", "convert") == [("reader.py:3", "config.py", "convert")]
+
+
+@pytest.mark.parametrize("operation", [
+    "def len(x): x.clear()\nn = len(__all__)",
+    "from helpers import len\nn = len(__all__)",
+    "__all__.append('other')",
+    "__all__[0] = 'other'",
+    "__all__ = []",
+    "alias = __all__",
+    "touch(__all__)",
+])
+def test_star_import_keeps_uncertain_exports_dynamic(operation):
+    import ast
+    from changesignal.callers import _star_exports
+    tree = ast.parse(f"__all__ = ['convert']\n{operation}\nconvert = 64\n")
+    assert _star_exports(tree, {"convert"}) is None
 
 
 @pytest.mark.parametrize("config, ref", [
