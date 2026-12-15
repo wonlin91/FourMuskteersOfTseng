@@ -1,5 +1,20 @@
 # Decisions Log
 
+## Pending steward handoff from yixiang0706 to wonlin91 (proposed 2026-12-16)
+
+**What:** The last recorded handoff put yixiang0706 in charge on November 28. This AI-assisted proposal leaves that assignment in place until both members confirm the transfer and the handoff PR merges. The proposal date is separate from the effective date.
+
+**Why:** A second turn for wonlin91 leaves time for FatFang to take the following turn, tentatively around December 18, before CP3 on December 24.
+
+**Handoff note for wonlin91:** During this turn, yixiang0706 approved and merged [#37](https://github.com/wonlin91/FourMuskteersOfTseng/pull/37#pullrequestreview-6101761336) (walking skeleton and merge-day record) and [#38](https://github.com/wonlin91/FourMuskteersOfTseng/pull/38#pullrequestreview-6101763208) (design rationale and evaluation report). The next dependency is #48. Both #48 and #40 touch `card.py`. Once #48 merges, yixiang0706 can branch from updated `main` and open #40 before December 18.
+
+**Open items for the next steward:**
+- For #45 and #48, check the AI review evidence against the version of R5 on `main`. Verify responses to open questions, the current commit's owner sign-offs and a teammate's concrete R6 check before merging. AI comments do not count as approvals.
+- Check for a human review on #46 (Python minimum) and follow up on the requested changes on #47 (user-testing notes). For wonlin91's own #49 (constant readers), ask another teammate to review and approve.
+- If ChangeSignal reports `startup_failure` during the fresh install with FatFang, check the repository's Actions policy for `pull_request_target` before debugging the card.
+
+**Led by:** Pending confirmation. The outgoing steward (yixiang0706) still needs to add a personal note and verify the open items. The incoming steward (wonlin91) still needs to confirm acceptance and the effective date.
+
 ## 2026-09-21 — Initial code steward
 
 **What:** Tank is the initial code steward for the team.
