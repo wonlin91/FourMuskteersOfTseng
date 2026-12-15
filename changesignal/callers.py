@@ -29,7 +29,9 @@ Known limits (results are "possible" callers, not proof, and some callers are mi
   package's __init__, and anything after the name is shadowed or reassigned.
 - Method calls are matched by name only, so `obj.run()` may be a different class's `run`.
 - Import names come from the path relative to the repo root (no `src/` layouts, no
-  sys.path tricks). Deleted functions are not seen (they are not in the new file).
+  sys.path tricks). As a precaution, the star-import length check treats matching
+  modules anywhere in the scanned tree as potential shadows of standard library imports.
+  It cannot see external search paths or import hooks. Deleted functions are not seen.
 - Only Python is analysed: callers in other languages, configs, notebooks or templates
   are not found, and files that fail to parse are skipped.
 - Test files (tests/, test_*.py, *_test.py, conftest.py) are not reported as callers.
@@ -48,14 +50,17 @@ Known limits (results are "possible" callers, not proof, and some callers are mi
   other changed names possible exports. This may miss an override or suggest an unexported name.
 - A caller file is attributed to the first module whose path matches it; with overlapping
   paths (`pkg/` and `pkg/report.py`) the more specific owner may not be suggested.
-- Imports are tracked per file, not per function: two functions importing different `load`s
-  can hide each other.
+- Module and class bodies follow import order without tracking which branches run.
+  Shadowing covers direct imports, simple assignments, definitions and name deletions.
+  Deferred bodies share an import map: functions importing different `load`s can hide each other.
 Because of these limits, owners of possible callers are asked to review but are NOT required
 to sign off; only owners of touched paths are (see main.reconcile and CP1's human-AI boundary).
 """
 import ast
 import os
 import re
+from importlib.machinery import EXTENSION_SUFFIXES
+from itertools import groupby
 from pathlib import Path
 
 from .modules import _matches
@@ -83,12 +88,12 @@ def find_callers(changed_files, modules, repo_root=".", patches=None, max_snippe
          "changed_file": "<the changed file that defines symbol>"}]
     """
     root = Path(repo_root)
-    targets = _changed_targets(changed_files, modules, root, patches or {})
+    targets, paths = _changed_targets(changed_files, modules, root, patches or {})
     if not targets:
         return []
 
     found = []  # (caller path, line, symbol, module, target, source lines, tree)
-    for path in _python_files(root):
+    for path in paths:
         if is_test_file(path):
             continue
         module = _module_of(path, modules)
@@ -116,8 +121,9 @@ def find_callers(changed_files, modules, repo_root=".", patches=None, max_snippe
 
 # --- what changed -----------------------------------------------------------------
 def _changed_targets(changed_files, modules, root, patches):
-    """Index changed symbols, constants and star-import visibility by import name."""
+    """Index changed symbols by import name and return the paths to scan for readers."""
     targets = {}
+    paths = []
     for path in changed_files:
         if not path.endswith(".py"):
             continue
@@ -128,12 +134,14 @@ def _changed_targets(changed_files, modules, root, patches):
         touched = None if patch is None else _touched_lines(patch)
         symbols = _changed_symbols(tree, touched)
         if symbols:
+            if not targets:  # Walk once, and only when there is a changed symbol.
+                paths, local_modules = _python_files(root)
             module = _module_of(path, modules)
             targets[_import_name(path)] = {"path": path, "symbols": symbols,
                                            "constants": symbols & _constant_names(tree),
-                                           "star_exports": _star_exports(tree, symbols),
+                                           "star_exports": _star_exports(tree, symbols, local_modules),
                                            "module": module["name"] if module else None}
-    return targets
+    return targets, paths
 
 
 def _touched_lines(patch):
@@ -202,7 +210,7 @@ def _changed_symbols(tree, touched):
 
 
 def _assigned_names(node):
-    """Plain names a top-level `Assign` / `AnnAssign` binds: `X = 1`, `X: int = 1`, `A, B = 1, 2`,
+    """Plain names an assignment binds or a `del` removes: `X = 1`, `X: int = 1`, `A, B = 1, 2`,
     `A = B = 1`. A bare annotation (`X: int`) binds nothing. Dunder names (`__all__`) are
     skipped. Attribute and item targets (`CONFIG["k"] = 1`) are not names."""
     if isinstance(node, ast.AnnAssign):
@@ -230,41 +238,76 @@ def _constant_names(tree):
     return names
 
 
-def _export_length_reads(tree):
-    """Recognize only direct builtin len(__all__) in a simple module prefix.
+def _static_export_annotation(annotation, bound):
+    """Limit evaluated annotations to known builtins, including list[str]."""
+    match annotation:
+        case ast.Name(id=name):
+            return name in {"list", "tuple", "int"} and name not in bound
+        case ast.Subscript(value=ast.Name(id="list"), slice=ast.Name(id="str")):
+            return "list" not in bound and "str" not in bound
+        case _:
+            return False
 
-    Stop at any statement that could bind len or run arbitrary code, including imports.
-    Other uses of __all__ are still checked across the entire tree.
+
+def _export_length_reads(tree, local_modules=()):
+    """Ignore direct builtin len(__all__) reads in a simple module prefix.
+
+    For the additional import and annotation forms, require the *whole* module to
+    stay simple. A later star import, for example, could replace __all__ silently.
     """
-    bound = False
+    bound = set()
+    require_static_tail = False
+    pending = []
     for stmt in tree.body:
-        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
-            continue  # module docstring
-        if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
-                and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id != "len"):
-            return
+        match stmt:
+            case ast.Expr(value=ast.Constant()):
+                continue  # module docstring
+            case ast.Import(names=[ast.alias(name="math", asname=None)]):
+                if bound or "math" in local_modules:
+                    return
+                require_static_tail = True
+                continue
+            case ast.ImportFrom(module="__future__", level=0,
+                                names=[ast.alias(name="annotations", asname=None)]):
+                if bound or "__future__" in local_modules:
+                    return
+                require_static_tail = True
+                continue
+            case ast.Assign(targets=[ast.Name(id=name)]) | ast.AnnAssign(target=ast.Name(id=name), simple=1):
+                if name == "len":
+                    return
+            case _:
+                return
+        bound.add(name)
+        if isinstance(stmt, ast.AnnAssign):
+            if not _static_export_annotation(stmt.annotation, bound):
+                return
+            require_static_tail = True
         value = stmt.value
         if isinstance(value, ast.Constant):
             continue
         if isinstance(value, (ast.List, ast.Tuple)) and all(isinstance(e, ast.Constant) for e in value.elts):
-            if stmt.targets[0].id == "__all__":
-                bound = True
             continue
-        if not (bound and isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+        if not ("__all__" in bound and name != "__all__"
+                and isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
                 and value.func.id == "len" and not value.keywords and len(value.args) == 1
                 and isinstance(value.args[0], ast.Name) and value.args[0].id == "__all__"):
             return
-        yield value.args[0]
+        if require_static_tail:
+            pending.append(value.args[0])
+        else:
+            yield value.args[0]
+    yield from pending
 
 
-def _star_exports(tree, symbols):
+def _star_exports(tree, symbols, local_modules=()):
     """Changed top-level names visible to `import *`, or None for uncertain exports.
 
     Never evaluate the PR's code. Extra references may mutate the list (e.g. append).
     """
     names = {symbol.partition(".")[0] for symbol in symbols}
     uses = []
-    length_reads = set(_export_length_reads(tree))
+    length_reads = set(_export_length_reads(tree, local_modules))
     for node in ast.walk(tree):
         if isinstance(node, ast.alias) and (node.asname or node.name) == "__all__":
             return None  # imported from another module
@@ -296,71 +339,245 @@ def _span(node):
 
 
 # --- who calls it -------------------------------------------------------------------
+_EAGER_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp)
+
+
+def _module_nodes(statements, nested):
+    """Visit immediate expressions in order. Save deferred bodies for a later pass."""
+    stack = list(reversed(statements))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.GeneratorExp):
+            # The outermost iterable is evaluated when the generator is created.
+            first, *rest = node.generators
+            stack.append(first.iter)
+            nested.extend([node.elt, first.target, *first.ifs, *rest])
+            continue
+        if isinstance(node, ast.ClassDef):
+            # Evaluate the header in the enclosing scope before entering the class.
+            header = [*node.decorator_list, *getattr(node, "type_params", ()), *node.bases, *node.keywords]
+            yield from _module_nodes(header, nested)
+            yield node
+            continue
+        yield node
+        if isinstance(node, (ast.Import, ast.ImportFrom, *_EAGER_COMPREHENSIONS)):
+            continue
+        children = list(ast.iter_child_nodes(node))
+        if isinstance(node, (*FUNCTION_NODES, ast.Lambda)):
+            # Defaults and decorators are evaluated at the definition.
+            body = [node.body] if isinstance(node, ast.Lambda) else node.body
+            nested.extend(body)
+            skipped = set(body)
+            children = [child for child in children if child not in skipped]
+        stack.extend(reversed(children))
+
+
 def _calls_to_targets(tree, path, targets):
-    """Yield (target import name, symbol, line) for each call in `tree` to a changed symbol."""
-    module_aliases, names = _imports_of(tree, path, targets)
+    """Resolve module and class bodies immediately, keeping method bodies separate."""
+    package = _package_of(path)
+    module_aliases, module_names = {}, {}
+    loaded = set()  # Imported target paths survive rebinding of the local package name.
+    nested = []
+    scopes = []  # Module and active class views, each with its own local shadows.
+
+    def scan(statements, aliases, names, *, in_class=False):
+        for kind, nodes in groupby(_module_nodes(statements, nested), _node_kind):
+            if kind == "import":
+                _bind_imports(nodes, package, targets, aliases, names, rebind=in_class)
+            elif kind == "comprehension":
+                for comp in nodes:
+                    # Only the first iterable sees the surrounding class namespace.
+                    yield from scan([comp.generators[0].iter], aliases, names, in_class=in_class)
+                    outer = (module_aliases, module_names) if in_class else (aliases, names)
+                    yield from scan_comprehension(comp, *outer)
+            elif kind == "class":
+                for cls in nodes:
+                    yield from _uses([cls], targets, aliases, names, loaded)  # decorators
+                    yield from scan_body(cls.body, in_class=True)
+            else:
+                yield from _uses(nodes, targets, aliases, names, loaded)
+
+    def scan_comprehension(comp, outer_aliases, outer_names):
+        aliases, names = outer_aliases.copy(), outer_names.copy()
+        for index, clause in enumerate(comp.generators):
+            if index:
+                yield from scan([clause.iter], aliases, names)
+            # Each target shadows imports for its filters, subsequent clauses and result.
+            for target in ast.walk(clause.target):
+                if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store):
+                    _hide(target.id, aliases, names)
+            yield from scan([clause.target, *clause.ifs], aliases, names)
+        result = [comp.key, comp.value] if isinstance(comp, ast.DictComp) else [comp.elt]
+        yield from scan(result, aliases, names)
+
+    def scan_body(statements, *, in_class=False):
+        # Nested classes look up globals, not enclosing class attributes.
+        aliases, names = module_aliases, module_names
+        if in_class:
+            aliases, names = aliases.copy(), names.copy()
+        # Only declarations in this class apply here, never those in its methods.
+        declared = set()
+        local = set()
+        scopes.append((aliases, names, local))
+
+        def update_class_binding(name, *, deleted=False):
+            if name in declared:
+                # Global writes change the fallback of every enclosing class.
+                for outer_aliases, outer_names, shadows in scopes[:-1]:
+                    if name not in shadows:
+                        _copy_binding(name, aliases, names, outer_aliases, outer_names)
+            elif deleted:
+                local.discard(name)
+                _copy_binding(name, module_aliases, module_names, aliases, names)
+            else:
+                local.add(name)
+
+        for stmt in statements:
+            if in_class and isinstance(stmt, ast.Global):
+                declared.update(stmt.names)
+                continue
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                _bind_imports([stmt], package, targets, aliases, names, rebind=True, loaded=loaded)
+                if in_class:
+                    for item in stmt.names:
+                        update_class_binding(item.asname or item.name.partition(".")[0])
+                continue
+            yield from scan([stmt], aliases, names, in_class=in_class)
+            # Evaluate the RHS and definition defaults before hiding the old name.
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.Delete)):
+                bound = _assigned_names(stmt)
+            elif isinstance(stmt, (*FUNCTION_NODES, ast.ClassDef)):
+                bound = [stmt.name]
+            elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
+                bound = [stmt.target.id]
+            else:
+                continue
+            for name in bound:
+                _hide(name, aliases, names)
+                if in_class:
+                    update_class_binding(name, deleted=isinstance(stmt, ast.Delete))
+        scopes.pop()
+
+    yield from scan_body(tree.body)
+    if nested:
+        # Use final module bindings plus the existing approximation for local
+        # imports in deferred bodies. Class imports are not globals for methods.
+        bodies = ast.Module(body=nested, type_ignores=[])
+        _bind_imports(ast.walk(bodies), package, targets, module_aliases, module_names)
+        yield from _uses(ast.walk(bodies), targets, module_aliases, module_names, loaded)
+
+
+def _node_kind(node):
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return "import"
+    if isinstance(node, ast.ClassDef):
+        return "class"
+    if isinstance(node, _EAGER_COMPREHENSIONS):
+        return "comprehension"
+    return "use"
+
+
+def _hide(name, aliases, names, *, keep_package=False):
+    """Drop a shadowed symbol or module prefix from local bindings."""
+    names.pop(name, None)
+    for alias in list(aliases):
+        if alias.partition(".")[0] == name:
+            # Plain import pkg.b reuses pkg, including previously imported pkg.a.
+            if keep_package and alias == aliases[alias]:
+                continue
+            del aliases[alias]
+
+
+def _copy_binding(name, source_aliases, source_names, aliases, names):
+    """Replace one symbol or package prefix without leaking unrelated class locals."""
+    _hide(name, aliases, names)
+    if name in source_names:
+        names[name] = source_names[name]
+    aliases.update((key, target) for key, target in source_aliases.items()
+                   if key.partition(".")[0] == name)
+
+
+def _uses(nodes, targets, module_aliases, names, loaded):
     if not module_aliases and not names:
         return
+    methods = None
+    for node in nodes:
+        # AugAssign reads its target before writing it, although the AST marks it Store.
+        if isinstance(node, ast.AugAssign) or (
+                isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)):
+            read = node.target if isinstance(node, ast.AugAssign) else node
+            hit = _resolve(_dotted(read), module_aliases, names, targets, loaded)
+            if hit and hit[1] in targets[hit[0]]["constants"]:
+                yield hit[0], hit[1], read.lineno
+            continue
+
+        if isinstance(node, ast.Call):
+            callees = [node.func]
+        elif isinstance(node, (*FUNCTION_NODES, ast.ClassDef)):
+            # Bare decorators call the imported function without an ast.Call.
+            callees = [d for d in node.decorator_list if not isinstance(d, ast.Call)]
+        else:
+            continue
+
+        for callee in callees:
+            hit = _resolve(_dotted(callee), module_aliases, names, targets, loaded)
+            if hit:
+                yield hit[0], hit[1], callee.lineno
+            elif isinstance(node, ast.Call) and isinstance(callee, ast.Attribute):
+                if methods is None:
+                    methods = _imported_methods(names, targets)
+                for target, symbol in methods.get(callee.attr, []):
+                    yield target, symbol, node.lineno
+
+
+def _imported_methods(names, targets):
     # Methods of classes imported by name: `x.method(...)` may be one of them.
     methods = {}
     for target, name in names.values():
         for symbol in targets[target]["symbols"]:
             if symbol.startswith(name + "."):
                 methods.setdefault(symbol.split(".", 1)[1], []).append((target, symbol))
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            callees = [node.func]
-        elif isinstance(node, (*FUNCTION_NODES, ast.ClassDef)):
-            # A bare decorator (`@authorize`, `@auth.authorize`) calls the imported function
-            # without an ast.Call node; `@authorize(...)` is already an ast.Call above.
-            callees = [d for d in node.decorator_list if not isinstance(d, ast.Call)]
-        else:
-            continue
-        for callee in callees:
-            hit = _resolve(_dotted(callee), module_aliases, names, targets)
-            if hit:
-                yield hit[0], hit[1], callee.lineno
-            elif isinstance(node, ast.Call) and isinstance(callee, ast.Attribute):
-                for target, symbol in methods.get(callee.attr, []):
-                    yield target, symbol, node.lineno
-
-    # A changed constant is read, not called: `MIN_SIZE`, `pp.MIN_SIZE`, `a.b.MIN_SIZE`.
-    # AugAssign reads its target before writing it, although the AST marks it Store.
-    for node in ast.walk(tree):
-        if isinstance(node, ast.AugAssign):
-            node = node.target
-        elif not (isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)):
-            continue
-        hit = _resolve(_dotted(node), module_aliases, names, targets)
-        if hit and hit[1] in targets[hit[0]]["constants"]:
-            yield hit[0], hit[1], node.lineno
+    return methods
 
 
-def _imports_of(tree, path, targets):
-    """Local names that refer to changed modules or to names inside them.
-
-    -> (module_aliases {local dotted name: target}, names {local name: (target, name)})
-    """
-    module_aliases, names = {}, {}
-    package = _package_of(path)
-    for node in ast.walk(tree):
+def _bind_imports(nodes, package, targets, module_aliases, names, *, rebind=False, loaded=None):
+    """Update local module and symbol bindings for a sequence of imports."""
+    for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
+                root = alias.name.partition(".")[0]
+                # Both "import pkg" and "import pkg as pkg" bind the root package.
+                binds_root = alias.asname is None or alias.asname == alias.name
+                local = alias.asname or root
+                bound = root if binds_root else alias.name
+                if rebind:
+                    _hide(local, module_aliases, names, keep_package=binds_root)
                 for target in targets:
-                    if alias.asname and alias.name == target:  # import a.b as x
-                        module_aliases[alias.asname] = target
-                    elif not alias.asname and (alias.name == target
-                                               or alias.name.startswith(target + ".")):
-                        module_aliases[target] = target  # import a.b -> used as a.b.f()
+                    direct = alias.name == target or alias.name.startswith(target + ".")
+                    if loaded is not None:
+                        if direct:
+                            loaded.add(target)
+                        # Keep a visible package even before another scope imports its child.
+                        if target == bound or target.startswith(bound + "."):
+                            module_aliases[local] = bound
+                    elif binds_root and direct:  # approximate imports in compound or deferred bodies
+                        module_aliases[target] = target
+                    elif alias.name == target:
+                        module_aliases[local] = target
         elif isinstance(node, ast.ImportFrom):
             source = _absolute_module(node.module, node.level, package)
             if source is None:
                 continue
+            if loaded is not None and source in targets:
+                loaded.add(source)
             for alias in node.names:
                 local = alias.asname or alias.name
+                if rebind:
+                    _hide(local, module_aliases, names)
                 if f"{source}.{alias.name}" in targets:  # from a import b (b is the module)
                     module_aliases[local] = f"{source}.{alias.name}"
+                    if loaded is not None:
+                        loaded.add(module_aliases[local])
                 elif source in targets and alias.name == "*":
                     exports = targets[source]["star_exports"]
                     if exports is None:
@@ -373,10 +590,9 @@ def _imports_of(tree, path, targets):
                             names[top] = (source, top)
                 elif source in targets:  # from a.b import f [as g]
                     names[local] = (source, alias.name)
-    return module_aliases, names
 
 
-def _resolve(dotted, module_aliases, names, targets):
+def _resolve(dotted, module_aliases, names, targets, loaded):
     """Map a callee like `crop`, `pp.crop_regions` or `Cropper.run` to (target, symbol)."""
     if not dotted:
         return None
@@ -390,7 +606,15 @@ def _resolve(dotted, module_aliases, names, targets):
         if prefix is None:
             return None
         target, symbol = module_aliases[prefix], dotted[len(prefix) + 1:]
-    return (target, symbol) if symbol in targets[target]["symbols"] else None
+        # Submodules belong to the shared package, but the name must be visible here.
+        path = f"{target}.{symbol}"
+        parent = path.rpartition(".")[0]
+        while len(parent) > len(target):
+            if parent in loaded:
+                target, symbol = parent, path[len(parent) + 1:]
+                break
+            parent = parent.rpartition(".")[0]
+    return (target, symbol) if target in targets and symbol in targets[target]["symbols"] else None
 
 
 def _dotted(node):
@@ -433,12 +657,44 @@ def _module_of(path, modules):
 
 
 def _python_files(root):
-    """Repo-relative POSIX paths of all .py files, in a stable order."""
-    for folder, dirs, files in os.walk(root):
+    """Collect reader paths and possible shadows of imports allowed by _export_length_reads."""
+    paths = []
+    imports = {"math", "__future__"}
+    # Debug builds can include a leading "_d" in the suffix. Match the
+    # complete filename before splitting on dots, regardless of suffix order.
+    native = {stem + suffix.casefold(): stem for stem in (*imports, "__init__")
+              for suffix in EXTENSION_SUFFIXES}
+    shadows = set()
+
+    def scan_failed(error):
+        shadows.update(imports)  # cannot rule out a local module
+
+    for folder, dirs, files in os.walk(root, onerror=scan_failed):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for name in dirs:
+            if name.casefold() in imports and (Path(folder) / name).is_symlink():
+                shadows.add(name.casefold())  # do not follow a link to inspect the package
         for name in sorted(files):
             if name.endswith(".py"):
-                yield (Path(folder) / name).relative_to(root).as_posix()
+                paths.append((Path(folder) / name).relative_to(root).as_posix())
+
+            # A reader may run on a case-insensitive filesystem. Fold names only
+            # for this shadow check, never for the paths used to resolve callers.
+            folded = name.casefold()
+            stem = native.get(folded)
+            if stem is None:
+                stem, _, suffix = folded.rpartition(".")
+                if suffix in {"so", "pyd"}:
+                    stem, _, tag = stem.partition(".")
+                    if tag.isalpha():  # keep possible foreign ABI tags, not words like "notes"
+                        continue
+                elif suffix not in {"py", "pyw", "pyc"}:
+                    continue
+            if stem == "__init__":
+                stem = Path(folder).name.casefold()
+            if stem in imports:
+                shadows.add(stem)
+    return paths, shadows
 
 
 def _parse(root, path):

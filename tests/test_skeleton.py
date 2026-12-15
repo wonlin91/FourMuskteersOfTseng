@@ -422,6 +422,120 @@ def test_caller_owner_is_asked_but_does_not_block(monkeypatch):
     assert api.requested == [["Carol"]]          # but Carol is still asked to look
 
 
+@pytest.mark.parametrize("approved", [False, True])
+@pytest.mark.parametrize("body, earlier_changed, expected", [
+    ("result = convert\nfrom config import *", False, []),
+    ("result = convert", False, []),
+    ("from config import *\nresult = convert", False, [("config.py", 3)]),
+    ("first = convert\nfrom config import *\nresult = convert", False, [("config.py", 4)]),
+    ("first = convert\nfrom config import *\nresult = convert", True, [("utils.py", 2), ("config.py", 4)]),
+    ("first = convert\nfrom config import *", True, [("utils.py", 2)]),
+    ("class C: result = convert\nfrom config import *", False, []),
+    ("class C: result = convert\nfrom config import *\nresult = convert", True, [("utils.py", 2), ("config.py", 4)]),
+    ("from config import *\nconvert = 0\nresult = convert", False, []),
+    ("from config import *\nconvert: int = 0\nresult = convert", False, []),
+    ("from config import *\nconvert: int\nresult = convert", False, [("config.py", 4)]),
+    ("from config import *\nconvert = convert + 1\nresult = convert", False, [("config.py", 3)]),
+    ("from config import *\nfirst = convert\nconvert = 0\nresult = convert", False, [("config.py", 3)]),
+    ("from config import *\nconvert = 0\nfrom config import convert\nresult = convert", False, [("config.py", 5)]),
+    ("from config import *\nconvert = 0\nfrom utils import convert\nresult = convert", True, [("utils.py", 5)]),
+])
+def test_star_import_reviewer_requests_follow_read_order(tmp_path, monkeypatch, approved,
+                                                        body, earlier_changed, expected):
+    monkeypatch.setattr("changesignal.main.REPO_ROOT", tmp_path)
+    modules = [{"name": "direct", "owner": "Direct", "paths": ["config.py", "utils.py"]},
+               {"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    (tmp_path / "config.py").write_text("import math\n__all__ = ['convert']\nconvert = 2\ncount = len(__all__)\n")
+    (tmp_path / "utils.py").write_text("convert = 9\nother = 2\n")
+    (tmp_path / "reader.py").write_text(f"from utils import convert\n{body}\n")
+    patches = {"config.py": "@@ -3 +3 @@\n-convert = 1\n+convert = 2\n",
+               "utils.py": "@@ -2 +2 @@\n-other = 1\n+other = 2\n"}
+    if earlier_changed:
+        patches["utils.py"] = "@@ -1,2 +1,2 @@\n-convert = 8\n-other = 1\n+convert = 9\n+other = 2\n"
+
+    api = FakeAPI([review("Direct", "APPROVED")] if approved else [])
+    result = reconcile(api, pr(changed_files=2), list(patches), "pull_request", modules, patches, write_card=False)
+    hits = [(c["changed_file"], c["location"], c["symbol"]) for c in result["affected"]
+            if c["kind"] == "possible_caller"]
+    assert hits == [(source, f"reader.py:{line}", "convert") for source, line in expected]
+    missing = [] if approved else ["Direct"]
+    requests = missing + (["Reader"] if expected else [])
+    assert api.requested == ([requests] if requests else [])
+    assert result["missing"] == missing
+    assert result["state"] == api.statuses[-1][1] == ("success" if approved else "pending")
+
+
+@pytest.mark.parametrize("approved", [False, True])
+@pytest.mark.parametrize("source, symbol, reader, line", [
+    ("config.py", "convert", "from config import convert\nclass C:\n    convert = 7\n    xs = [convert for _ in (0,)]", 4),
+    ("pkg/a.py", "X", "class C:\n    import pkg.a\n    import pkg.b\n    result = pkg.a.X", 4),
+    ("pkg/a.py", "X", "import pkg.a\nclass C:\n    import pkg.b as pkg\n    del pkg\n    result = pkg.a.X", 5),
+    ("pkg/a.py", "X", "import pkg.a\nclass C:\n    import pkg.b as pkg\n    result = pkg.a.X", None),
+    ("pkg/a.py", "X", "import pkg.a\ndel pkg\nclass C:\n    import pkg.b as pkg\n    del pkg\n    result = pkg.a.X", None),
+    ("pkg/a.py", "X", "import pkg.a\npkg = 0\nclass C:\n    import pkg.b as pkg\n    del pkg\n    result = pkg.a.X", None),
+    pytest.param("pkg/a.py", "X", "import pkg.a\nclass C:\n    pkg = None\n    import pkg.b\n    result = pkg.a.X",
+                 5, id="reload_package"),
+    pytest.param("pkg/a.py", "X", "import pkg.a\nclass C:\n    pkg = None\n    import pkg.b as b\n    result = pkg.a.X",
+                 None, id="reload_alias"),
+    pytest.param("pkg/a.py", "X", "import pkg.a\nclass C:\n    pkg = None\n    result = pkg.a.X",
+                 None, id="reload_absent"),
+    pytest.param("config.py", "convert", "class C:\n    global convert\n    from config import convert\nresult = convert",
+                 4, id="class_global_import"),
+    pytest.param("config.py", "convert", "class C:\n    from config import convert\nresult = convert",
+                 None, id="class_global_local_import"),
+    pytest.param("config.py", "convert", "from config import *\nclass C:\n    global convert\n    convert = 0\nresult = convert",
+                 None, id="class_global_store"),
+    pytest.param("config.py", "convert", "from config import *\nclass C:\n    convert = 0\nresult = convert",
+                 4, id="class_global_local_store"),
+    pytest.param("config.py", "convert", "from config import *\nclass C:\n    def f(self): global convert\n"
+                 "    convert = 0\nresult = convert", 5, id="class_global_method"),
+    pytest.param("config.py", "convert", "class C:\n    class D:\n        global convert\n"
+                 "        from config import convert\n    result = convert", 5, id="live_global_import"),
+    pytest.param("config.py", "convert", "class C:\n    convert = 7\n    class D:\n        global convert\n"
+                 "        from config import convert\n    result = convert", None, id="live_global_shadow"),
+    pytest.param("config.py", "convert", "from config import convert\nclass C:\n    class D:\n"
+                 "        global convert\n        convert = 0\n    result = convert", None, id="live_global_store"),
+    pytest.param("config.py", "convert", "from helpers import register\nfrom config import convert\n"
+                 "@register(convert)\nclass C:\n    global convert\n    convert = 0", 3, id="header_decorator"),
+    pytest.param("config.py", "convert", "from helpers import register\nconvert = 0\n@register(convert)\n"
+                 "class C:\n    global convert\n    from config import convert", None, id="header_later_import"),
+    pytest.param("pkg/a.py", "X", "import pkg.a\nclass C:\n    import pkg as pkg\n    result = pkg.a.X",
+                 4, id="root_alias_loaded"),
+    pytest.param("pkg/a.py", "X", "import pkg.b\nclass C:\n    import pkg as pkg\n    result = pkg.a.X",
+                 None, id="root_alias_unloaded"),
+    pytest.param("pkg/a.py", "X", "import pkg\nclass C:\n    import pkg.a\n    xs = [pkg.a.X for _ in (0,)]",
+                 4, id="shared_package"),
+    pytest.param("pkg/a.py", "X", "import pkg\npkg = None\nclass C:\n    import pkg.a\n    xs = [pkg.a.X for _ in (0,)]",
+                 None, id="shared_package_hidden"),
+    pytest.param("pkg/a.py", "X", "class C:\n    import pkg.a\n    xs = [pkg.a.X for _ in (0,)]",
+                 None, id="shared_package_absent"),
+    pytest.param("pkg/a.py", "X", "import pkg\nclass C:\n    import pkg.a as a\n    xs = [a.X for _ in (0,)]",
+                 None, id="shared_package_local_alias"),
+])
+def test_class_reader_requests(tmp_path, monkeypatch, approved, source, symbol, reader, line):
+    monkeypatch.setattr("changesignal.main.REPO_ROOT", tmp_path)
+    modules = [{"name": "direct", "owner": "Direct", "paths": [source]},
+               {"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    if source == "pkg/a.py":
+        (tmp_path / "pkg").mkdir()
+        (tmp_path / "pkg/__init__.py").touch()
+        (tmp_path / "pkg/b.py").touch()
+    (tmp_path / source).write_text(f"{symbol} = 2\n")
+    (tmp_path / "reader.py").write_text(reader + "\n")
+    patches = {source: f"@@ -1 +1 @@\n-{symbol} = 1\n+{symbol} = 2\n"}
+
+    api = FakeAPI([review("Direct", "APPROVED")] if approved else [])
+    result = reconcile(api, pr(), [source], "pull_request", modules, patches, write_card=False)
+    hits = [(c["location"], c["changed_file"], c["symbol"]) for c in result["affected"]
+            if c["kind"] == "possible_caller"]
+    assert hits == ([(f"reader.py:{line}", source, symbol)] if line else [])
+    missing = [] if approved else ["Direct"]
+    requests = missing + (["Reader"] if line else [])
+    assert api.requested == ([requests] if requests else [])
+    assert result["missing"] == missing
+    assert result["state"] == api.statuses[-1][1] == ("success" if approved else "pending")
+
+
 def test_callers_only_status_says_who_was_asked(monkeypatch):
     # #30: Alice changes her own module; only Carol's code calls it.
     import changesignal.main as main_mod

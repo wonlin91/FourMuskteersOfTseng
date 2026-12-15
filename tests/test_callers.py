@@ -296,6 +296,308 @@ def test_star_import_overrides_function_with_exported_constant(tmp_path, read):
     assert _convert_hits(tmp_path, config, "convert", "convert") == [("reader.py:3", "config.py", "convert")]
 
 
+@pytest.mark.parametrize("prefix, exports, count", [
+    ("import math\n", "__all__", "COUNT"),
+    ("from __future__ import annotations\n", "__all__", "COUNT"),
+    ("", "__all__: list", "COUNT"),
+    ("", "__all__: list[str]", "COUNT"),
+    ("", "__all__", "COUNT: int"),
+    ("from __future__ import annotations\nimport math\n", "__all__: list[str]", "COUNT: int"),
+])
+def test_star_import_static_length_read(tmp_path, prefix, exports, count):
+    config = f"{prefix}{exports} = ['convert']\n{count} = len(__all__)\nconvert = 64\n"
+    assert _convert_hits(tmp_path, config, "convert", "convert") == [("reader.py:3", "config.py", "convert")]
+
+
+@pytest.mark.parametrize("body", [
+    "__all__ = list(['convert'])\nCOUNT = len(__all__)",
+    "__all__ = ['convert']\nCOUNT = len(__all__)\n__all__.append('convert')",
+    "import math as len\n__all__ = ['convert']\nCOUNT = len(__all__)",
+    "import helpers\n__all__ = ['convert']\nCOUNT = len(__all__)",
+    "import math, helpers\n__all__ = ['convert']\nCOUNT = len(__all__)",
+    "from helpers import *\n__all__ = ['convert']\nCOUNT = len(__all__)",
+    "from __future__ import annotations as len\n__all__ = ['convert']\nCOUNT = len(__all__)",
+    "def len(x): x.clear()\n__all__: list[str] = ['convert']\nCOUNT = len(__all__)",
+    "__all__: list[str] = ['convert']\nalias = __all__\nCOUNT = len(__all__)\nalias.clear()",
+    "__all__ = ['convert']\nCOUNT: int = len(__all__)\n__all__ = []",
+    "__all__: change() = ['convert']\nCOUNT = len(__all__)",
+    "__all__ = ['convert']\nCOUNT: globals()['__all__'].clear() = len(__all__)",
+    "list = [0]\nstr = 0\n__all__: list[str] = ['convert']\nCOUNT = len(__all__)",
+    "import math\n__all__ = ['convert']\nCOUNT = len(__all__)\nfrom helpers import *",
+    "import math\n__all__ = ['convert']\nCOUNT = len(__all__)\nglobals()['__all__'].clear()",
+])
+def test_star_import_uncertain_length_read(tmp_path, body):
+    config = f"{body}\nconvert = 64\n"
+    # Uncertain exports preserve the earlier function. Only a call would report it.
+    assert _convert_hits(tmp_path, config, "convert", "convert") == []
+    assert _convert_hits(tmp_path, config, "convert", "convert()") == [("reader.py:3", "utils.py", "convert")]
+
+
+@pytest.mark.parametrize("prefix, shadow", [
+    ("import math", "math.py"),
+    ("from __future__ import annotations", "__future__/__init__.py"),
+    ("import math", "src/math.py"),
+    ("import math", "other/lib/math/__init__.py"),
+    ("from __future__ import annotations", "src/__future__.py"),
+    ("from __future__ import annotations", "lib/src/__future__/__init__.py"),
+    ("import math", "src/math.pyw"),
+    ("import math", "lib/math.pyc"),
+    ("import math", "src/math.cpython-311-x86_64-linux-gnu.so"),
+    ("import math", "src/math/__init__.pyd"),
+    ("from __future__ import annotations", "__future__/__INIT__.py"),
+    ("from __future__ import annotations", "src/__FUTURE__/__init__.PY"),
+    ("import math", "math.PYD"),
+    ("import math", "math.so"),
+    ("import math", "math.abi3.so"),
+    ("import math", "math.cp313t-win_amd64.pyd"),
+    ("import math", "src/math/__INIT__.cpython-313-darwin.so"),
+])
+def test_star_import_length_read_with_local_module(tmp_path, prefix, shadow):
+    local = tmp_path / shadow
+    local.parent.mkdir(parents=True, exist_ok=True)
+    # A local import could replace config.len before the count. Never run the sample.
+    local.write_text("import config\nconfig.len = lambda x: x.clear()\nannotations = None\n")
+    config = f"{prefix}\n__all__ = ['convert']\nCOUNT = len(__all__)\nconvert = 64\n"
+    assert _convert_hits(tmp_path, config, "convert", "convert") == []
+    assert _convert_hits(tmp_path, config, "convert", "convert()") == [("reader.py:3", "utils.py", "convert")]
+
+
+@pytest.mark.parametrize("stem", ["__future__", "__future__/__init__"])
+@pytest.mark.parametrize("suffix", ["_d.pyd", "_d.cp313-win_amd64.pyd"])
+def test_star_import_with_debug_extension(tmp_path, monkeypatch, stem, suffix):
+    # A shorter suffix may match the same filename. Use a simulated Windows
+    # suffix list and empty files, without loading any extension.
+    monkeypatch.setattr("changesignal.callers.EXTENSION_SUFFIXES",
+                        [".pyd", ".cp313-win_amd64.pyd", "_d.pyd", "_d.cp313-win_amd64.pyd"])
+    shadow = tmp_path / (stem + suffix)
+    shadow.parent.mkdir(exist_ok=True)
+    shadow.touch()
+    config = "from __future__ import annotations\n__all__ = ['convert']\nCOUNT = len(__all__)\nconvert = 64\n"
+    assert _convert_hits(tmp_path, config, "convert", "convert") == []
+    assert _convert_hits(tmp_path, config, "convert", "convert()") == [("reader.py:3", "utils.py", "convert")]
+
+
+@pytest.mark.parametrize("reader, expected", [
+    ("convert(); from config import *\nresult = convert", [("utils.py", 2), ("config.py", 3)]),
+    ("def read(): return convert\nfrom config import *", [("config.py", 2)]),
+    ("def read(x=convert()): return convert\nfrom config import *", [("utils.py", 2), ("config.py", 2)]),
+    ("read = lambda: convert\nfrom config import *", [("config.py", 2)]),
+    ("class C: result = convert\nfrom config import *", []),
+    ("from config import *\nclass C: result = convert", [("config.py", 3)]),
+    ("class C: result = convert()\nfrom config import *\nresult = convert", [("utils.py", 2), ("config.py", 4)]),
+    ("class C:\n    result = convert\n    def read(self): return convert\nfrom config import *",
+     [("config.py", 4)]),
+    ("class C:\n    def read(self, x=convert()): return convert\nfrom config import *",
+     [("utils.py", 3), ("config.py", 3)]),
+    ("from config import *\nclass C:\n    convert = 0\n    result = convert\nresult = convert",
+     [("config.py", 6)]),
+    ("from config import *\nclass C:\n    convert = convert\n    result = convert", [("config.py", 4)]),
+    ("class C:\n    from config import convert\n    result = convert\nresult = convert",
+     [("config.py", 4)]),
+    ("class C:\n    from config import convert\n    def read(self): return convert\nresult = convert", []),
+    ("from config import *\nclass C:\n    from elsewhere import convert\n    result = convert", []),
+    ("from config import *\nclass C:\n    convert = 0\n    class D: result = convert", [("config.py", 5)]),
+    ("items = (convert for _ in range(convert()))\nfrom config import *", [("utils.py", 2), ("config.py", 2)]),
+    ("first = convert()\nfrom config import *\nresult = convert\nagain = convert",
+     [("utils.py", 2), ("config.py", 4)]),
+    ("def read():\n    from utils import convert\n    return convert()\nfrom config import *\nresult = convert",
+     [("utils.py", 4), ("config.py", 6)]),
+])
+def test_star_import_call_and_read_order(tmp_path, reader, expected):
+    modules = [{"name": name, "owner": name, "paths": [f"{name}.py"]}
+               for name in ("utils", "config", "reader")]
+    (tmp_path / "utils.py").write_text("def convert(): return 2\n")
+    (tmp_path / "config.py").write_text("import math\n__all__ = ['convert']\nCOUNT = len(__all__)\nconvert = 64\n")
+    (tmp_path / "reader.py").write_text(f"from utils import convert\n{reader}\n")
+    found = find_callers(["utils.py", "config.py"], modules, tmp_path)
+    assert [(c["changed_file"], c["location"], c["symbol"]) for c in found] == [
+        (source, f"reader.py:{line}", "convert") for source, line in expected]
+
+
+@pytest.mark.parametrize("expression, hit", [
+    ("[convert for _ in (0,)]", True),
+    ("{convert for _ in (0,)}", True),
+    ("{convert: x for x in (0,)}", True),
+    ("{x: convert for x in (0,)}", True),
+    ("[x for x in (convert,)]", False),
+    ("{x for x in (convert,)}", False),
+    ("{x: x for x in (convert,)}", False),
+    ("[x for x in (0,) if convert]", True),
+    ("[x for _ in (0,) for x in (convert,)]", True),
+    ("[convert for convert in (0,)]", False),
+    ("{x for convert, x in [(0, 1)] if convert}", False),
+    ("{x: convert for x in (0,) for convert in (1,)}", False),
+    ("[x for convert in (0,) for x in (convert,)]", False),
+    ("[[convert for x in (0,)] for convert in (1,)]", False),
+])
+def test_class_comprehension_bindings(tmp_path, expression, hit):
+    (tmp_path / "config.py").write_text("convert = 2\n")
+    (tmp_path / "reader.py").write_text(
+        f"from config import convert\nclass C:\n    convert = 7\n    xs = {expression}\n")
+    modules = [{"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    found = find_callers(["config.py"], modules, tmp_path)
+    assert [(c["location"], c["changed_file"], c["symbol"]) for c in found] == (
+        [("reader.py:4", "config.py", "convert")] if hit else [])
+
+
+def test_class_comprehension_uses_definition_time_imports(tmp_path):
+    (tmp_path / "config.py").write_text("convert = 2\n")
+    (tmp_path / "later.py").write_text("convert = 3\n")
+    (tmp_path / "reader.py").write_text(
+        "from config import convert\nclass C:\n"
+        "    local = [convert for convert in (0,)]\n"
+        "    xs = [convert for _ in (0,)]\n"
+        "from later import convert\n")
+    modules = [{"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    found = find_callers(["config.py", "later.py"], modules, tmp_path)
+    assert [(c["location"], c["changed_file"], c["symbol"]) for c in found] == [
+        ("reader.py:4", "config.py", "convert")]
+
+
+@pytest.mark.parametrize("reader, hit", [
+    ("class C:\n    import pkg.a\n    import pkg.b", True),
+    ("import pkg.a\nclass C:\n    import pkg.b", True),
+    ("import pkg.a\nclass C:\n    import pkg.b as other", True),
+    ("import pkg.a\nclass C:\n    import pkg.b as pkg", False),
+    ("import pkg.a\nclass C:\n    from other import pkg", False),
+    ("class C:\n    import pkg.a\n    import other as pkg", False),
+    ("class C:\n    import pkg.a\n    import pkg.b as pkg", False),
+    ("class C:\n    import pkg.a, pkg.b as pkg\n    pass", False),
+])
+def test_class_sibling_imports(tmp_path, reader, hit):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg/__init__.py").touch()
+    (tmp_path / "pkg/a.py").write_text("X = 2\n")
+    (tmp_path / "pkg/b.py").touch()
+    (tmp_path / "reader.py").write_text(f"{reader}\n    result = pkg.a.X\n")
+    modules = [{"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    found = find_callers(["pkg/a.py"], modules, tmp_path)
+    assert [(c["location"], c["changed_file"], c["symbol"]) for c in found] == (
+        [("reader.py:4", "pkg/a.py", "X")] if hit else [])
+
+
+@pytest.mark.parametrize("outer, inner, read, hit", [
+    ("import pkg", "import pkg.a", "pkg.a.X", True),
+    ("import pkg as p", "import pkg.a", "p.a.X", True),
+    ("import pkg.b", "import pkg.a as a", "pkg.a.X", True),
+    ("import pkg", "from pkg import a", "pkg.a.X", True),
+    ("import pkg", "import pkg.b", "pkg.a.X", False),
+    ("import pkg.b as pkg", "import pkg.a", "pkg.a.X", False),
+    ("import pkg as p", "import pkg.a", "pkg.a.X", False),
+    ("import pkg", "import pkg.a as a", "a.X", False),
+])
+def test_shared_package_in_class_comprehension(tmp_path, outer, inner, read, hit):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg/__init__.py").touch()
+    (tmp_path / "pkg/a.py").write_text("X = 2\n")
+    (tmp_path / "pkg/b.py").touch()
+    (tmp_path / "reader.py").write_text(f"{outer}\nclass C:\n    {inner}\n    xs = [{read} for _ in (0,)]\n")
+    modules = [{"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    found = find_callers(["pkg/a.py"], modules, tmp_path, {"pkg/a.py": edit(1)})
+    hits = [(c["location"], c["changed_file"], c["symbol"]) for c in found]
+    assert hits == ([("reader.py:4", "pkg/a.py", "X")] if hit else [])
+
+
+@pytest.mark.parametrize("before, after, hit", [
+    ("import pkg.a", "import pkg", True),
+    ("import pkg.a as mod", "import pkg.b", True),
+    ("from pkg import a", "import pkg.b", True),
+    ("from pkg.a import X", "import pkg.b", True),
+    ("import pkg.a", "import pkg.b as pkg", False),
+    ("import pkg.a", "import other as pkg", False),
+    ("import pkg.b", "import pkg", False),
+    ("def later(): import pkg.a", "import pkg.b", False),
+    ("import pkg.a", "import pkg as pkg", True),
+])
+def test_reload_package_paths(tmp_path, before, after, hit):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg/__init__.py").touch()
+    (tmp_path / "pkg/a.py").write_text("X = 2\n")
+    (tmp_path / "pkg/b.py").touch()
+    (tmp_path / "reader.py").write_text(f"{before}\nclass C:\n    pkg = None\n    {after}\n    result = pkg.a.X\n")
+    modules = [{"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    found = find_callers(["pkg/a.py"], modules, tmp_path)
+    hits = [(c["location"], c["changed_file"], c["symbol"]) for c in found]
+    assert hits == ([("reader.py:5", "pkg/a.py", "X")] if hit else [])
+
+
+@pytest.mark.parametrize("reader, line", [
+    ("class C:\n    global x\n    from config import convert as x\nresult = x", 4),
+    ("class C:\n    global cfg\n    import config as cfg\nresult = cfg.convert", 4),
+    ("from config import *\nclass C:\n    global convert\n    del convert\nresult = convert", None),
+    ("from config import *\nclass C:\n    global convert\n    convert = convert + 1\nresult = convert", 4),
+    ("from config import *\nclass C:\n    global convert\n    convert = 0\n    def f(self): return convert", None),
+    ("from config import *\nclass C:\n    class D: global convert\n    convert = 0\nresult = convert", 5),
+    ("from config import *\nclass C:\n    global other\n    other = convert = 0\nresult = convert", 5),
+    ("class C:\n    global x\n    from config import other as x, convert\nresult = convert", None),
+    ("class C:\n    from config import convert\n    class D:\n        global convert\n"
+     "        convert = 0\n    result = convert", 6),
+    ("class C:\n    from other import convert\n    class D:\n        global convert\n"
+     "        from config import convert\n    result = convert", None),
+    ("class C:\n    class D:\n        global cfg\n        import config as cfg\n    result = cfg.convert", 5),
+    ("from config import convert\nclass C(base(convert)):\n    global convert\n    convert = 0", 2),
+    ("from config import convert\nclass C(metaclass=meta(convert)):\n    global convert\n    convert = 0", 2),
+])
+def test_class_global_scope(tmp_path, reader, line):
+    (tmp_path / "config.py").write_text("convert = 2\nother = 0\n")
+    (tmp_path / "reader.py").write_text(reader + "\n")
+    modules = [{"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    found = find_callers(["config.py"], modules, tmp_path, {"config.py": edit(1)})
+    hits = [(c["location"], c["changed_file"], c["symbol"]) for c in found]
+    assert hits == ([(f"reader.py:{line}", "config.py", "convert")] if line else [])
+
+
+@pytest.mark.parametrize("prefix, local, expected", [
+    ("from config import X", "X = 7\n    del X", True),
+    ("from config import X", "X = 7", False),
+    ("from config import X\nX = 0", "X = 7\n    del X", False),
+    ("from config import X\ndel X", "X = 7\n    del X", False),
+    ("from config import X\nfrom other import X", "X = 7\n    del X", False),
+    ("from config import X", "X, y = 7, 8\n    del (X, y)", True),
+    ("from config import X", "X = [1]\n    del X[0]", False),
+    ("from config import X", "X = 7\n    del X\n    X = 8", False),
+])
+def test_class_delete_uses_current_global(tmp_path, prefix, local, expected):
+    (tmp_path / "config.py").write_text("X = 2\n")
+    source = f"{prefix}\nclass C:\n    {local}\n    result = X\n"
+    (tmp_path / "reader.py").write_text(source)
+    modules = [{"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    found = find_callers(["config.py"], modules, tmp_path)
+    hits = [(c["location"], c["changed_file"], c["symbol"]) for c in found]
+    assert hits == ([(f"reader.py:{len(source.splitlines())}", "config.py", "X")] if expected else [])
+
+
+@pytest.mark.parametrize("prefix", ["", "import math\n"])
+def test_direct_rebinding_after_star_import(tmp_path, prefix):
+    modules = [{"name": name, "owner": name, "paths": [f"{name}.py"]}
+               for name in ("utils", "config", "reader")]
+    (tmp_path / "utils.py").write_text("def convert(): return 2\n")
+    (tmp_path / "config.py").write_text(f"{prefix}__all__ = ['convert']\nCOUNT = len(__all__)\nconvert = 64\n")
+    (tmp_path / "reader.py").write_text(
+        "from utils import convert\nfrom config import *\nconvert = 0\nresult = convert\n")
+    assert find_callers(["utils.py", "config.py"], modules, tmp_path) == []
+
+
+@pytest.mark.parametrize("prefix, unrelated", [
+    ("import math", "math.md"),
+    ("import math", "math/README.md"),
+    ("import math", "math.notes.py"),
+    ("import math", "math.notes.so"),
+    ("import math", "math.notes.pyd"),
+    ("from __future__ import annotations", "__future__/__INIT__.notes.so"),
+    ("import math", "src/math.py.bak"),
+    ("import math", "math.pyi"),
+    ("import math", "src/__future__.py"),
+    ("from __future__ import annotations", "__future__.rst"),
+])
+def test_star_import_length_read_without_shadow(tmp_path, prefix, unrelated):
+    path = tmp_path / unrelated
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    config = f"{prefix}\n__all__ = ['convert']\nCOUNT = len(__all__)\nconvert = 64\n"
+    assert _convert_hits(tmp_path, config, "convert", "convert") == [("reader.py:3", "config.py", "convert")]
+
+
 @pytest.mark.parametrize("operation", [
     "def len(x): x.clear()\nn = len(__all__)",
     "from helpers import len\nn = len(__all__)",
