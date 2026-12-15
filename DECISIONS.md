@@ -1,19 +1,35 @@
 # Decisions Log
 
-## Pending steward handoff from yixiang0706 to wonlin91 (proposed 2026-12-16)
+## Pending proposal · steward handoff to wonlin91
 
-**What:** The last recorded handoff put yixiang0706 in charge on November 28. This AI-assisted proposal leaves that assignment in place until both members confirm the transfer and the handoff PR merges. The proposal date is separate from the effective date.
+**Proposed December 16, 2026 · no transfer yet.** Under [#36](https://github.com/wonlin91/FourMuskteersOfTseng/pull/36), yixiang0706 remains steward. The transfer takes effect only after both members confirm, [#51](https://github.com/wonlin91/FourMuskteersOfTseng/pull/51) merges and the agreed start date arrives. Until then, merge decisions stay with yixiang0706.
 
-**Why:** A second turn for wonlin91 leaves time for FatFang to take the following turn, tentatively around December 18, before CP3 on December 24.
+**Why now?** CP3 calls for two turns per member. The plan gives wonlin91 a second turn before FatFang's tentative turn around December 18. If confirmation or merge slips, reschedule both turns and the work that depends on them against the December 24 deadline. Once effective, record the actual date and participants at the end of the dated log and retire this proposal.
 
-**Handoff note for wonlin91:** During this turn, yixiang0706 approved and merged [#37](https://github.com/wonlin91/FourMuskteersOfTseng/pull/37#pullrequestreview-6101761336) (walking skeleton and merge-day record) and [#38](https://github.com/wonlin91/FourMuskteersOfTseng/pull/38#pullrequestreview-6101763208) (design rationale and evaluation report). The next dependency is #48. Both #48 and #40 touch `card.py`. Once #48 merges, yixiang0706 can branch from updated `main` and open #40 before December 18.
+### Briefing for wonlin91 · compiled by Codex from the review record
 
-**Open items for the next steward:**
-- For #45 and #48, check the AI review evidence against the version of R5 on `main`. Verify responses to open questions, the current commit's owner sign-offs and a teammate's concrete R6 check before merging. AI comments do not count as approvals.
-- Check for a human review on #46 (Python minimum) and follow up on the requested changes on #47 (user-testing notes). For wonlin91's own #49 (constant readers), ask another teammate to review and approve.
-- If ChangeSignal reports `startup_failure` during the fresh install with FatFang, check the repository's Actions policy for `pull_request_target` before debugging the card.
+On November 29 (Taipei time), yixiang0706 approved and merged the [setup instructions in #34](https://github.com/wonlin91/FourMuskteersOfTseng/pull/34) and the two reports below. Two distinctions from those reviews matter for CP3.
 
-**Led by:** Pending confirmation. The outgoing steward (yixiang0706) still needs to add a personal note and verify the open items. The incoming steward (wonlin91) still needs to confirm acceptance and the effective date.
+- [#37, merge-day record](https://github.com/wonlin91/FourMuskteersOfTseng/pull/37#pullrequestreview-6101761336). The fresh clone passed 213 tests. The separate two-person installation check was still open. Before December 18, wonlin91 (author) and FatFang (owner) should follow the README unaided in a fresh public repo. Record the card, reviewer request and the same commit's `owner-ack` changing from pending to success after approval. If the run shows `startup_failure`, capture the failure and check the Actions policy for `pull_request_target`.
+- [#38, evaluation](https://github.com/wonlin91/FourMuskteersOfTseng/pull/38#pullrequestreview-6101763208). One reviewer spotted misaligned boxes and scores using the card. That observation had no baseline. Keep rehearsals and follow-ups separate from independent first-time tests when reporting results.
+
+### Review queue · December 16 snapshot
+
+Recheck each head before acting. Confirm that review questions have answers, CI passes, required owners have signed off on that commit and a teammate names a behavior checked (R6). For AI-generated code, verify the review evidence required by R5 on `main`. A comment alone gives no approval.
+
+| PR | Evidence and next step |
+|---|---|
+| #45 · GitHub timeouts | FatFang approved and `owner-ack` passed. The PR reports a missing independent review. Resolve the R5 evidence gap before a merge decision. |
+| #46 · Python version | `owner-ack` passed. The version check is a comment. A teammate still needs to review and approve. |
+| #47 · testing records | The author responded to wonlin91's change request. Recheck the revised E4/E6 classification and permission to publish the included material before clearing the request. |
+| #48 · card fallback | LiLOUIS0803 and yixiang0706 still need to review the current head. After merge, yixiang0706 can branch from updated `main` for #40. Both touch `card.py`. If #48 slips, revise the target of opening #40 before December 18. |
+| #49 · constant readers | wonlin91 updated the code after FatFang's comment. FatFang should check the revised import and assignment cases. As author, wonlin91 needs another teammate's approval. |
+
+**Personal input pending.** yixiang0706 still needs to add a personal handoff note and verify this queue. wonlin91 still needs to confirm acceptance and the effective date. Both should confirm who led the handoff.
+
+---
+
+**Historical decisions · oldest first**
 
 ## 2026-09-21 — Initial code steward
 
