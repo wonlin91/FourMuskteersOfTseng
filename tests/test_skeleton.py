@@ -119,6 +119,165 @@ def test_latest_decisive_review_wins():
 
 
 # --- reconcile ----------------------------------------------------------------
+def configure_card(monkeypatch, lang, with_ai):
+    from changesignal import card
+
+    monkeypatch.setenv("CHANGESIGNAL_LANG", lang)
+    if with_ai:
+        draft = {"what_changed": "@outsider", "reason_given": True, "impacts": [],
+                 "questions_for_owner": [], "_model": "fake"}
+        monkeypatch.setattr(card, "ai_draft", lambda *args: (draft, None))
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-TW"])
+@pytest.mark.parametrize("with_ai", [False, True])
+def test_carriage_return_in_retained_path_keeps_table_and_notice(monkeypatch, lang, with_ai):
+    from changesignal import card
+
+    configure_card(monkeypatch, lang, with_ai)
+    # A CR would start an HTML comment whose closing path is omitted.
+    first = ["d00/a\r<!--", "d00/b\r-->\r" + ("p" * 99 + "/") * 12 + "q"]
+    second = [f"d01/{i:02}/" + ("s" * 99 + "/") * 39 + "x" for i in range(15)]
+    modules = parse_modules("""
+modules:
+  - {name: first, owner: demo-first, paths: [d00/]}
+  - {name: second, owner: demo-next, paths: [d01/]}
+""")
+    api = FakeAPI()
+    paths = first + second
+    result = reconcile(api, pr(changed_files=len(paths)), paths, "pull_request_target", modules)
+    assert [row["files"] for row in result["affected"]] == [first, second]
+    assert result["state"] == "pending" and result["missing"] == ["demo-first", "demo-next"]
+    assert api.requested == [result["missing"]]
+    md = api.cards[0]
+    how, cut = card.LABELS[lang]["owned_path"], card.LABELS[lang]["cut"]
+    assert "\r" not in md and "@outsider" not in md and ("</sub>" in md) == with_ai
+    assert (f"| first | @demo-first | {how} | `d00/a <!--`, … (+1) |\n"
+            f"| second | @demo-next | {how} | … (+15) |") in md
+    assert md.endswith("\n\n" + cut) and md.count(cut) == 1
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-TW"])
+@pytest.mark.parametrize("with_ai", [False, True])
+@pytest.mark.parametrize("split", [False, True], ids=["one-large-row", "combined-overflow"])
+def test_large_file_list_keeps_later_owner_and_gate(monkeypatch, lang, with_ai, split):
+    from changesignal import card
+    from changesignal.github_api import MAX_PR_FILES, card_marker
+
+    configure_card(monkeypatch, lang, with_ai)
+    files = [f"catalog/en/products/snapshot_{i:04}.json" for i in range(750 if split else 1500)]
+    archive = []
+    owners = ["demo-first", "demo-next"]
+    if split:
+        # Each row fits on its own. The archive's first path exceeds the compact budget.
+        archive = ["archive/" + "snapshots/" * 125 + "manifest.json"]
+        archive += [f"archive/en/products/record_{i:04}.json" for i in range(750)]
+        owners.insert(0, "demo-archive")
+    paths = files + archive + ["index/list.json"]
+    assert len(paths) == len(set(paths)) <= MAX_PR_FILES
+    modules = parse_modules("""
+modules:
+  - {name: catalog, owner: demo-first, paths: [catalog/]}
+  - {name: archive, owner: demo-archive, paths: [archive/]}
+  - {name: index, owner: demo-next, paths: [index/]}
+""")
+    api = FakeAPI()
+    result = reconcile(api, pr(changed_files=len(paths)), paths, "pull_request_target", modules)
+    assert [f for row in result["affected"] for f in row["files"]] == paths
+    assert result["state"] == "pending" and result["missing"] == owners
+    assert api.requested == [owners]
+    md = api.cards[0]
+    assert "| catalog | @demo-first |" in md and "| index | @demo-next |" in md
+    shown = md.count("snapshot_")
+    assert 0 < shown < len(files)
+    prefix = ", ".join(f"`{path}`" for path in files[:shown])
+    assert f"| {prefix}, … (+{len(files) - shown}) |" in md and "`index/list.json` |" in md
+    if split:
+        assert "| archive | @demo-archive |" in md and f"| … (+{len(archive)}) |" in md
+        assert "archive/" not in md
+    cut = card.LABELS[lang]["cut"]
+    assert md.endswith("\n\n" + cut) and md.count(cut) == 1 and len(md) <= card.MAX_CARD_CHARS
+    assert len(f"{card_marker(HEAD)}\n{md}") < 65_536
+    assert "@outsider" not in md and ("</sub>" in md) == with_ai
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-TW"])
+@pytest.mark.parametrize("space, expected", [
+    (17, "`lib.py`, … (+10)"), (7, "… (+11)"), (6, "+11"), (3, "+11"), (2, ""), (0, ""),
+])
+def test_long_caller_locations_leave_room_for_last_suggestion(monkeypatch, lang, space, expected):
+    import ast
+    from changesignal import callers, card
+
+    monkeypatch.setenv("CHANGESIGNAL_LANG", lang)
+    modules = parse_modules("""
+modules:
+  - {name: library, owner: demo-owner, paths: [assets/, lib.py]}
+  - {name: consumers, owner: demo-mid, paths: [mid/]}
+  - {name: tail, owner: demo-tail, paths: [z.py]}
+""")
+    # Simulate a checkout without relying on OS support for long filesystem paths.
+    sources = {"lib.py": "def load(): pass", "z.py": "from lib import load\nload()"}
+
+    def walk(root, **kwargs):
+        for path in sources:
+            file = root / path
+            yield file.parent, [], [file.name]
+
+    monkeypatch.setattr(callers.os, "walk", walk)
+    monkeypatch.setattr(callers, "_parse", lambda root, path: (sources[path], ast.parse(sources[path])))
+    for i in range(23):
+        sources[f"mid/{i}.py"] = sources["z.py"]
+
+    def render(paths):
+        api = FakeAPI()
+        result = reconcile(api, pr(changed_files=len(paths)), paths, "pull_request_target", modules)
+        assert result["missing"] == ["demo-owner"] and result["state"] == "pending"
+        assert api.requested == [["demo-owner", "demo-mid", "demo-tail"]]
+        return api.cards[0]
+
+    # Vary the space for file names without changing the real card limit.
+    fixed = len(render(["lib.py"]).replace("`lib.py`", ""))
+    padding, extra = divmod(card.MAX_CARD_CHARS - fixed - space, 23)
+    for i in range(23):
+        n = padding + (i < extra)
+        folder = ("p" * 99 + "/") * (n // 100) + "x" * (n % 100)
+        sources[f"mid/{folder}{i}.py"] = sources.pop(f"mid/{i}.py")
+    md = render(["lib.py"] + [f"assets/item{i}.json" for i in range(10)])
+    assert f"| library | @demo-owner | {card.LABELS[lang]['owned_path']} | {expected} |" in md
+    assert len(md.removesuffix("\n\n" + card.LABELS[lang]["cut"])) <= card.MAX_CARD_CHARS
+    assert md.endswith("z.py:2 |\n\n" + card.LABELS[lang]["cut"])
+    assert md.count("| consumers | @demo-mid |") == 23 and "| tail | @demo-tail |" in md
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-TW"])
+@pytest.mark.parametrize("short_first", [False, True])
+@pytest.mark.parametrize("count, short", [(2, "a"), (11, "x"), (10, "a|")])
+def test_short_path_and_other_rows_count_fit_together(monkeypatch, lang, short_first, count, short):
+    from changesignal import card
+
+    monkeypatch.setenv("CHANGESIGNAL_LANG", lang)
+    modules = parse_modules(f"""
+modules:
+  - {{name: library, owner: demo-owner, paths: [lib.py, assets/]}}
+  - {{name: small, owner: demo-short, paths: ["{short}"]}}
+""")
+    files = ["lib.py"] + [f"assets/item{i}.json" for i in range(count - 1)]
+    affected = find_affected(files + [short], modules, "demo-author")
+    if short_first:
+        affected.reverse()
+    full = card.build_card(pr(), affected)["markdown"]
+    # Leave room for the normal form, both compact counts, or just the first.
+    long_cell = ", ".join(f"`{f}`" for f in files)
+    short_cell = card._cell(f"`{short}`")
+    normal = full.replace(long_cell, f"… (+{count})")
+    compact = full.replace(long_cell, f"+{count}").replace(short_cell, "+1")
+    first_only = compact.replace(f"+{count} |" if short_first else "+1 |", " |")
+    for expected in (normal, compact, first_only):
+        monkeypatch.setattr(card, "MAX_CARD_CHARS", len(expected))
+        assert card.build_card(pr(), affected)["markdown"] == expected + "\n\n" + card.LABELS[lang]["cut"]
+
+
 def test_new_pr_posts_card_requests_owner_and_sets_pending():
     api = FakeAPI()
     assert reconcile(api, pr(), ["app/card.py"], "pull_request", MODULES)["state"] == "pending"
