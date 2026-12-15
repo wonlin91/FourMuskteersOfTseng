@@ -2,7 +2,7 @@
 
 ## Pending proposal · steward handoff to wonlin91
 
-**Proposed December 16, 2026 · no transfer yet.** Under [#36](https://github.com/wonlin91/FourMuskteersOfTseng/pull/36), yixiang0706 remains steward. The transfer takes effect only after both members confirm, [#51](https://github.com/wonlin91/FourMuskteersOfTseng/pull/51) merges and the agreed start date arrives. Until then, merge decisions stay with yixiang0706.
+**Proposed December 16, 2026 · no transfer yet.** Under [#36](https://github.com/wonlin91/FourMuskteersOfTseng/pull/36), yixiang0706 remains steward. Automated coordination assigns work only. It records neither member's acceptance and sets no effective date. The transfer takes effect only after both members confirm, [#51](https://github.com/wonlin91/FourMuskteersOfTseng/pull/51) merges and the agreed start date arrives. Until then, merge decisions stay with yixiang0706.
 
 **Why now?** CP3 calls for two turns per member. The plan gives wonlin91 a second turn before FatFang's tentative turn around December 18. If confirmation or merge slips, reschedule both turns and the work that depends on them against the December 24 deadline. Once effective, record the actual date and participants at the end of the dated log and retire this proposal.
 
@@ -19,11 +19,12 @@ Recheck each head before acting. Confirm that review questions have answers, CI 
 
 | PR | Evidence and next step |
 |---|---|
-| #45 · GitHub timeouts | FatFang approved and `owner-ack` passed. The PR reports a missing independent review. Resolve the R5 evidence gap before a merge decision. |
+| #45 · GitHub timeouts | FatFang [approved on December 14](https://github.com/wonlin91/FourMuskteersOfTseng/pull/45#pullrequestreview-6329476578), before the December 16 independent review. The author [recorded both gaps and their disposition](https://github.com/wonlin91/FourMuskteersOfTseng/pull/45). The extra tests for timeout defaults and error status ran locally only (216 passed). The later review neither restores the R5 sequence nor grants a new approval. |
 | #46 · Python version | `owner-ack` passed. The version check is a comment. A teammate still needs to review and approve. |
 | #47 · testing records | The author responded to wonlin91's change request. Recheck the revised E4/E6 classification and permission to publish the included material before clearing the request. |
-| #48 · card fallback | LiLOUIS0803 and yixiang0706 still need to review the current head. After merge, yixiang0706 can branch from updated `main` for #40. Both touch `card.py`. If #48 slips, revise the target of opening #40 before December 18. |
-| #49 · constant readers | wonlin91 updated the code after FatFang's comment. FatFang should check the revised import and assignment cases. As author, wonlin91 needs another teammate's approval. |
+| #48 · card fallback | On `abb72fe`, [yixiang0706](https://github.com/wonlin91/FourMuskteersOfTseng/pull/48#pullrequestreview-6356891807) and [LiLOUIS0803](https://github.com/wonlin91/FourMuskteersOfTseng/pull/48#pullrequestreview-6356904410) posted AI comments only. Check human owner approvals on the head being merged. |
+| #49 · constant readers | [FatFang's AI follow-up](https://github.com/wonlin91/FourMuskteersOfTseng/pull/49#pullrequestreview-6356900571) checked the length-read fix on `74ce9dd` and documented remaining limitations. The comment carries no approval. As author, wonlin91 needs another teammate's approval. |
+| #40 · card text | Keep the existing [draft #52](https://github.com/wonlin91/FourMuskteersOfTseng/pull/52) (`c00897d`) open against the #48 branch until #48 lands. Do not open a duplicate or merge #52 into #48. Then confirm or change the base to `main`, verify that only the renderer and its two test files differ, rerun tests and checks, and verify review coverage and approvals on the resulting head. |
 
 **Personal input pending.** yixiang0706 still needs to add a personal handoff note and verify this queue. wonlin91 still needs to confirm acceptance and the effective date. Both should confirm who led the handoff.
 
