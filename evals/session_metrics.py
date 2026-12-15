@@ -4,7 +4,7 @@ For each pull request: when it opened, when the ChangeSignal card first appeared
 were asked to review, when each owner first reviewed and how, how `changesignal/owner-ack`
 changed, how the PR ended, and whether every owner reviewed before the merge.
 
-    python evals/session_metrics.py --repo LiLOUIS0803/changesignal-demo
+    python evals/session_metrics.py --help
     python evals/session_metrics.py --repo wonlin91/FourMuskteersOfTseng --pr 8
 
 Token: GH_TOKEN, else `gh auth token`, else no token (public repos only, 60 requests per hour).

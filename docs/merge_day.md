@@ -2,7 +2,7 @@
 
 ## Walking skeleton
 
-- **PR:** [#4 Walking skeleton: ChangeSignal as a GitHub Action](https://github.com/wonlin91/FourMuskteersOfTseng/pull/4)
+- **PR:** #4 Walking skeleton: ChangeSignal as a GitHub Action
   - Author: LiLOUIS0803. Merged by wonlin91 (code steward) on 2026-11-23 23:24 (UTC+8), after three Codex review rounds.
   - DECISIONS.md: "Walking skeleton design"; "Fixes from Codex review of the walking skeleton (PR #4)"; "Second Codex review of PR #4: make the gate fail closed"; "Third Codex review of PR #4 (blockers only)".
 - **What it does end to end:**
@@ -51,8 +51,7 @@ The plan's "done" criterion: someone who is not the steward clones the repositor
   `python -m pip install -r requirements.txt pytest`, then `python -m pytest -q`.
   Result: **213 passed** (Python 3.14.4, Windows).
 - The main task on GitHub with the same ChangeSignal version that Group 21 reviewed (`6e2c1a0`):
-  - Demo PRs #4 and #5 on `LiLOUIS0803/changesignal-demo` (2026-11-29) posted the card in 42 s and 34 s, requested `wonlin91`, and set `owner-ack` to pending. No approval was submitted on those PRs.
-  - Approval → success on the demo repository was last shown on demo PR #1 (2026-11-23, an earlier version).
+  - Check the workflow result and owner decision independently. Verify the active branch rules before treating a check as a merge requirement.
 
 **Still open:**
 - A teammate who is not the steward follows README "Set it up in your own repository" steps 1–8 in a new repository, up to the acceptance check: the same commit goes from pending to success after the owner approves.
