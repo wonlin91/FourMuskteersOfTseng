@@ -271,6 +271,8 @@ def test_caller_owner_is_asked_but_does_not_block(monkeypatch):
     ("first = convert\nfrom config import *\nresult = convert", False, [("config.py", 4)]),
     ("first = convert\nfrom config import *\nresult = convert", True, [("utils.py", 2), ("config.py", 4)]),
     ("first = convert\nfrom config import *", True, [("utils.py", 2)]),
+    ("class C: result = convert\nfrom config import *", False, []),
+    ("class C: result = convert\nfrom config import *\nresult = convert", True, [("utils.py", 2), ("config.py", 4)]),
 ])
 def test_star_import_reviewer_requests_follow_read_order(tmp_path, monkeypatch, approved,
                                                         body, earlier_changed, expected):

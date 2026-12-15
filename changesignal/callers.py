@@ -50,9 +50,9 @@ Known limits (results are "possible" callers, not proof, and some callers are mi
   other changed names possible exports. This may miss an override or suggest an unexported name.
 - A caller file is attributed to the first module whose path matches it; with overlapping
   paths (`pkg/` and `pkg/report.py`) the more specific owner may not be suggested.
-- Module-level reads follow import order, without tracking which conditional branches run.
-  Nested bodies still use file-wide imports: two functions importing different `load`s
-  can hide each other.
+- Module and class bodies follow import order without tracking which branches run.
+  Class-local shadowing covers direct imports, simple assignments and definitions.
+  Deferred bodies share an import map: functions importing different `load`s can hide each other.
 Because of these limits, owners of possible callers are asked to review but are NOT required
 to sign off; only owners of touched paths are (see main.reconcile and CP1's human-AI boundary).
 """
@@ -339,9 +339,9 @@ def _span(node):
 
 
 # --- who calls it -------------------------------------------------------------------
-def _module_nodes(tree, nested):
-    """Visit module code in order, saving nested scopes for the file-wide pass."""
-    stack = list(reversed(tree.body))
+def _module_nodes(statements, nested):
+    """Visit immediate expressions in order. Save deferred bodies for a later pass."""
+    stack = list(reversed(statements))
     while stack:
         node = stack.pop()
         if isinstance(node, ast.GeneratorExp):
@@ -351,40 +351,77 @@ def _module_nodes(tree, nested):
             nested.extend([node.elt, first.target, *first.ifs, *rest])
             continue
         yield node
-        if _is_import(node):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
             continue
         children = list(ast.iter_child_nodes(node))
         if isinstance(node, (*FUNCTION_NODES, ast.ClassDef, ast.Lambda)):
             # Defaults, bases and decorators are evaluated at the definition.
             body = [node.body] if isinstance(node, ast.Lambda) else node.body
-            nested.extend(body)
+            if not isinstance(node, ast.ClassDef):
+                nested.extend(body)
             skipped = set(body)
             children = [child for child in children if child not in skipped]
         stack.extend(reversed(children))
 
 
 def _calls_to_targets(tree, path, targets):
-    """Resolve each module-level use before later imports can rebind its name."""
+    """Resolve module and class bodies immediately, keeping method bodies separate."""
     package = _package_of(path)
-    module_aliases, names = {}, {}
+    module_aliases, module_names = {}, {}
     nested = []
-    for importing, nodes in groupby(_module_nodes(tree, nested), _is_import):
-        if importing:
-            _bind_imports(nodes, package, targets, module_aliases, names)
-        else:
-            yield from _uses(nodes, targets, module_aliases, names)
 
+    def scan(statements, aliases, names):
+        for kind, nodes in groupby(_module_nodes(statements, nested), _node_kind):
+            if kind == "import":
+                _bind_imports(nodes, package, targets, aliases, names)
+            elif kind == "class":
+                for cls in nodes:
+                    yield from _uses([cls], targets, aliases, names)  # decorators
+                    yield from scan_class(cls)
+            else:
+                yield from _uses(nodes, targets, aliases, names)
+
+    def scan_class(cls):
+        # Nested classes look up globals, not enclosing class attributes.
+        aliases, names = module_aliases.copy(), module_names.copy()
+        for stmt in cls.body:
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                # Even imports from unchanged modules can shadow a global.
+                for item in stmt.names:
+                    _hide(item.asname or item.name.partition(".")[0], aliases, names)
+            yield from scan([stmt], aliases, names)
+            # Evaluate the RHS and definition defaults before hiding the old name.
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                for name in _assigned_names(stmt):
+                    _hide(name, aliases, names)
+            elif isinstance(stmt, (*FUNCTION_NODES, ast.ClassDef)):
+                _hide(stmt.name, aliases, names)
+            elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
+                _hide(stmt.target.id, aliases, names)
+
+    yield from scan(tree.body, module_aliases, module_names)
     if nested:
-        # Nested bodies can run after later imports. Keep the existing file-wide
-        # approximation, including the order in which local imports are visited.
-        module_aliases, names = {}, {}
-        _bind_imports(ast.walk(tree), package, targets, module_aliases, names)
-        nodes = (node for root in nested for node in ast.walk(root))
-        yield from _uses(nodes, targets, module_aliases, names)
+        # Use final module bindings plus the existing approximation for local
+        # imports in deferred bodies. Class imports are not globals for methods.
+        bodies = ast.Module(body=nested, type_ignores=[])
+        _bind_imports(ast.walk(bodies), package, targets, module_aliases, module_names)
+        yield from _uses(ast.walk(bodies), targets, module_aliases, module_names)
 
 
-def _is_import(node):
-    return isinstance(node, (ast.Import, ast.ImportFrom))
+def _node_kind(node):
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return "import"
+    if isinstance(node, ast.ClassDef):
+        return "class"
+    return "use"
+
+
+def _hide(name, aliases, names):
+    """Drop a shadowed symbol or module prefix from the class-local bindings."""
+    names.pop(name, None)
+    for alias in list(aliases):
+        if alias.partition(".")[0] == name:
+            del aliases[alias]
 
 
 def _uses(nodes, targets, module_aliases, names):
