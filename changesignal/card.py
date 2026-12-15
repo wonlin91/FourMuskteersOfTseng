@@ -139,18 +139,22 @@ def ai_draft(pr, affected, client=None):
             api_error = False
         reason = "API error" if api_error else "unexpected error"
         warning = "Claude API call failed" if api_error else "AI card draft failed unexpectedly"
-        try:
-            detail = _redact(e).encode("utf-8", "backslashreplace").decode("utf-8")
-            print(f"::warning::{warning}: {type(e).__name__}: {detail}")
-        except Exception:  # noqa: BLE001 - a broken log stream must not prevent the card
-            pass
+        _warn(f"{warning}: {type(e).__name__}: ", e)
         return None, f"{reason}: {type(e).__name__}"
 
 
+def _warn(prefix, detail):
+    """A diagnostic failure must never replace the original fallback reason."""
+    try:
+        print(f"::warning::{prefix}{_redact(detail)}")
+    except Exception:  # noqa: BLE001 - the log stream may be unusable
+        pass
+
+
 def _redact(e, limit=500):
-    """The exception message for the Action log, with the API key replaced by ***.
-    The card (public) shows only the exception type; the log gets the message so a real bug
-    in the AI path can still be diagnosed."""
+    """Format the warning detail for the Action log with the API key replaced by ***."""
+    import sys
+
     try:
         text = str(e)
     except Exception:  # noqa: BLE001 - a broken __str__ must not crash the fallback
@@ -159,7 +163,10 @@ def _redact(e, limit=500):
     if key:
         text = text.replace(key, "***")
     text = " ".join(text.split())  # one line, so it cannot start a new workflow command
-    return text[:limit] + ("…" if len(text) > limit else "")
+    # Escape unsupported characters before measuring the final one-line message.
+    encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+    text = text.encode(encoding, "backslashreplace").decode(encoding)
+    return text[:limit - 3] + "..." if len(text) > limit else text
 
 
 def _ai_draft(pr, affected, client):
@@ -179,7 +186,7 @@ def _ai_draft(pr, affected, client):
         messages=[{"role": "user", "content": text}],
     )
     if resp.stop_reason != "end_turn":
-        print(f"::warning::Claude stopped with stop_reason={resp.stop_reason}")
+        _warn("Claude stopped with stop_reason=", resp.stop_reason)
         return None, f"model stopped early ({resp.stop_reason})"
     try:
         draft = json.loads(next(b.text for b in resp.content if b.type == "text"))

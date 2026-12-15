@@ -308,6 +308,19 @@ def test_reviews_are_read_after_the_slow_card_step():
     assert order == ["card", "reviews"]
 
 
+def test_github_calls_time_out(monkeypatch):
+    """A stalled GitHub call must fail (and turn the gate to error) instead of hanging for hours."""
+    import requests
+    from changesignal import github_api
+
+    seen = []
+    monkeypatch.setattr(requests.Session, "send", lambda self, prep, **kw: seen.append(kw["timeout"]))
+    api = GitHubAPI("o/r", "t")
+    api.session.get("https://api.github.com/x")
+    api.session.post("https://api.github.com/x", json={}, timeout=5)
+    assert seen == [github_api.TIMEOUT, 5]
+
+
 @pytest.mark.parametrize("approved", [False, True])
 def test_ai_links_cannot_add_reviewers_or_change_owner_gate(monkeypatch, approved):
     from changesignal import card, main

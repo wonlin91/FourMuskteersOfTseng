@@ -202,3 +202,167 @@ def test_symlinks_and_files_outside_the_root_are_never_read(tmp_path):
     assert _parse(root, "../secret.py") == (None, None)
     (root / "ok.py").write_text("x = 1\n")
     assert _parse(root, "ok.py")[1] is not None
+
+
+# --- module-level constants (issue #43) -----------------------------------------------
+CONSTANTS = """\
+MIN_SIZE = 32
+OTHER = 1
+"""
+# Line numbers in CONSTANTS: MIN_SIZE 1, OTHER 2.
+
+READ_TAIL = """
+
+
+def score(img):
+    return img > {ref}
+"""
+
+
+@pytest.mark.parametrize("imports, ref", [
+    ("from pipeline.preprocess import THRESHOLD", "THRESHOLD"),
+    ("from .preprocess import THRESHOLD", "THRESHOLD"),
+    ("from .preprocess import THRESHOLD as limit", "limit"),
+    ("import pipeline.preprocess as pp", "pp.THRESHOLD"),
+    ("import pipeline.preprocess", "pipeline.preprocess.THRESHOLD"),
+    ("from pipeline import preprocess", "preprocess.THRESHOLD"),
+    ("from . import preprocess as pre", "pre.THRESHOLD"),
+    ("from pipeline.preprocess import *", "THRESHOLD"),
+])
+def test_changed_constant_flags_its_readers_for_each_import_style(tmp_path, imports, ref):
+    root = make_repo(tmp_path, {"pipeline/scoring.py": imports + READ_TAIL.format(ref=ref)})
+    assert callers(root, {"pipeline/preprocess.py": edit(4)}) == [{
+        "module": "scoring", "owner": "Bob", "kind": "possible_caller", "symbol": "THRESHOLD",
+        "location": "pipeline/scoring.py:5", "files": ["pipeline/scoring.py"],
+        "changed_file": "pipeline/preprocess.py",
+        "snippet": f"def score(img):\n    return img > {ref}"}]
+
+
+def test_unrelated_constant_is_not_reported(tmp_path):
+    files = {"pipeline/preprocess.py": CONSTANTS,
+             "pipeline/scoring.py": "from pipeline.preprocess import OTHER" + READ_TAIL.format(ref="OTHER")}
+    root = make_repo(tmp_path, files)
+    assert callers(root, {"pipeline/preprocess.py": edit(1)}) == []  # MIN_SIZE changed, OTHER read
+    assert [c["symbol"] for c in callers(root, {"pipeline/preprocess.py": edit(2)})] == ["OTHER"]
+
+
+def test_importing_a_constant_without_reading_it_is_not_a_use(tmp_path):
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": CONSTANTS,
+                                "pipeline/scoring.py": "from pipeline.preprocess import MIN_SIZE\n"})
+    assert callers(root, {"pipeline/preprocess.py": edit(1)}) == []
+
+
+def test_importing_then_only_assigning_a_constant_is_not_a_read(tmp_path):
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": CONSTANTS,
+                                "pipeline/scoring.py": "from pipeline.preprocess import MIN_SIZE\nMIN_SIZE = 5\n"})
+    assert callers(root, {"pipeline/preprocess.py": edit(1)}) == []
+
+
+@pytest.mark.parametrize("binding, ref", [
+    ("from pipeline.preprocess import MIN_SIZE as n", "n"),
+    ("import pipeline.preprocess as pp", "pp.MIN_SIZE"),
+])
+def test_augmented_assignment_reads_the_imported_value(tmp_path, binding, ref):
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": CONSTANTS,
+                                "pipeline/scoring.py": f"{binding}\n{ref} += 1\n"})
+    [found] = callers(root, {"pipeline/preprocess.py": edit(1)})
+    assert (found["symbol"], found["location"]) == ("MIN_SIZE", "pipeline/scoring.py:2")
+
+
+def _convert_hits(tmp_path, config, binding, expression):
+    modules = [{"name": name, "owner": name, "paths": [f"{name}.py"]}
+               for name in ("utils", "config", "reader")]
+    (tmp_path / "utils.py").write_text("def convert(): return 2\n")
+    (tmp_path / "config.py").write_text(config)
+    (tmp_path / "reader.py").write_text(
+        f"from utils import {binding}\nfrom config import *\nresult = {expression}\n")
+    patches = {"utils.py": edit(1), "config.py": edit(len(config.splitlines()))}
+    found = find_callers(list(patches), modules, tmp_path, patches)
+    return [(c["location"], c["changed_file"], c["symbol"]) for c in found]
+
+
+@pytest.mark.parametrize("config, binding, ref", [
+    ("__all__ = ['OTHER']\nOTHER = 1\nconvert = 64\n", "convert", "convert"),
+    ("_convert = 64\n", "convert as _convert", "_convert"),
+    ("__all__ = list()\nconvert = 64\n", "convert", "convert"),
+])
+def test_star_import_preserves_explicit_source(tmp_path, config, binding, ref):
+    assert _convert_hits(tmp_path, config, binding, f"{ref}()") == [("reader.py:3", "utils.py", "convert")]
+
+
+@pytest.mark.parametrize("read", ["", "COUNT = len(__all__)\n"])
+def test_star_import_overrides_function_with_exported_constant(tmp_path, read):
+    config = f"__all__ = ['convert']\n{read}convert = 64\n"
+    assert _convert_hits(tmp_path, config, "convert", "convert") == [("reader.py:3", "config.py", "convert")]
+
+
+@pytest.mark.parametrize("operation", [
+    "def len(x): x.clear()\nn = len(__all__)",
+    "from helpers import len\nn = len(__all__)",
+    "__all__.append('other')",
+    "__all__[0] = 'other'",
+    "__all__ = []",
+    "alias = __all__",
+    "touch(__all__)",
+])
+def test_star_import_keeps_uncertain_exports_dynamic(operation):
+    import ast
+    from changesignal.callers import _star_exports
+    tree = ast.parse(f"__all__ = ['convert']\n{operation}\nconvert = 64\n")
+    assert _star_exports(tree, {"convert"}) is None
+
+
+@pytest.mark.parametrize("config, ref", [
+    ("__all__ = []\nLIMIT = 1\n", "LIMIT"),
+    ("_LIMIT = 1\n", "_LIMIT"),
+])
+def test_star_import_does_not_bind_unexported_names(tmp_path, config, ref):
+    reads = f"{ref} = 2\nfrom pipeline.preprocess import *\nx = {ref}\n"
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": config, "pipeline/scoring.py": reads})
+    assert callers(root, None) == []
+
+
+@pytest.mark.parametrize("exports", [
+    "__all__ = ['_LIMIT']",
+    "__all__: tuple = ('_LIMIT',)",
+    "__all__ = []\n__all__.append('_LIMIT')",
+])
+def test_star_import_can_export_a_private_constant(tmp_path, exports):
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": f"_LIMIT = 1\n{exports}\n",
+                                "pipeline/scoring.py": "from pipeline.preprocess import *\nx = _LIMIT\n"})
+    [found] = callers(root, {"pipeline/preprocess.py": edit(1)})
+    assert (found["symbol"], found["location"]) == ("_LIMIT", "pipeline/scoring.py:2")
+
+
+def test_annotated_tuple_and_multiline_constants_count(tmp_path):
+    text = "MIN_SIZE: int = 32\nA, B = 1, 2\nBOX = (\n    1,\n    2,\n)\n"
+    # Lines: MIN_SIZE 1, A/B 2, BOX 3-6.
+    reads = "from pipeline.preprocess import MIN_SIZE, B, BOX\n\n\ndef f():\n    return MIN_SIZE, B, BOX\n"
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": text, "pipeline/scoring.py": reads})
+    for line, symbol in [(1, "MIN_SIZE"), (2, "B"), (5, "BOX")]:
+        assert [c["symbol"] for c in callers(root, {"pipeline/preprocess.py": edit(line)})] == [symbol]
+
+
+def test_bare_annotation_and_dunder_names_are_not_constants(tmp_path):
+    import ast
+    from changesignal.callers import _changed_symbols
+    text = "SIZE: int\n__all__ = ['real']\nreal = 1\n"
+    assert _changed_symbols(ast.parse(text), None) == {"real"}
+    reads = "from pipeline.preprocess import __all__, real\nresult = __all__, real\n"
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": text, "pipeline/scoring.py": reads})
+    # No patch: every symbol counts, yet only `real` is a constant worth reporting.
+    assert [c["symbol"] for c in callers(root, None)] == ["real"]
+
+
+def test_constant_read_at_module_level_reports_surrounding_lines(tmp_path):
+    reads = "from pipeline.preprocess import MIN_SIZE\n\nLIMIT = MIN_SIZE * 2\n"
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": CONSTANTS, "pipeline/scoring.py": reads})
+    [found] = callers(root, {"pipeline/preprocess.py": edit(1)})
+    assert found["location"] == "pipeline/scoring.py:3"
+    assert "LIMIT = MIN_SIZE * 2" in found["snippet"]
+
+
+def test_constant_read_in_the_same_module_is_skipped(tmp_path):
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": CONSTANTS,
+                                "pipeline/helpers.py": "from pipeline.preprocess import MIN_SIZE\nx = MIN_SIZE\n"})
+    assert callers(root, {"pipeline/preprocess.py": edit(1)}) == []
