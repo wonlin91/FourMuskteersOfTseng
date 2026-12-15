@@ -61,10 +61,15 @@ def test_ai_saying_no_reason_flags_missing_reason():
     assert md["reason_missing"] and "No reason given" in md["markdown"]
 
 
-def test_api_error_still_posts_rule_based_card():
-    err = anthropic.APIConnectionError(request=None)  # no need to import the SDK's HTTP library
+def test_api_error_still_posts_rule_based_card(monkeypatch, capsys):
+    secret = "test-key-for-api-error"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+    err = anthropic.APIConnectionError(message=f"connection failed: {secret}", request=None)
     md = build_card(PR, AFFECTED, FakeClient(error=err))["markdown"]
-    assert "AI summary unavailable" in md and "@bob" in md
+    out = capsys.readouterr().out
+    assert "AI summary unavailable (API error: APIConnectionError)" in md and "@bob" in md
+    assert "::warning::Claude API call failed: APIConnectionError: connection failed: ***" in out
+    assert secret not in out and "connection failed" not in md and secret not in md
 
 
 def test_refusal_or_cutoff_still_posts_card():
@@ -203,4 +208,26 @@ def test_malformed_response_object_still_posts_card():
         def _create(self, **kwargs):
             return SimpleNamespace(stop_reason="end_turn", content=None)  # not iterable
     md = build_card(PR, AFFECTED, Broken())["markdown"]
-    assert "AI summary unavailable" in md and "@bob" in md
+    assert "AI summary unavailable (unexpected error: TypeError)" in md and "@bob" in md
+
+
+def test_unencodable_error_message_still_warns_and_posts_card(monkeypatch):
+    import io
+
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="strict")
+    monkeypatch.setattr("sys.stdout", stream)
+    md = build_card(PR, AFFECTED, FakeClient(error=RuntimeError("bad \ud800")))["markdown"]
+    stream.flush()
+    warning = stream.buffer.getvalue().decode("utf-8")
+    assert "::warning::" in warning and "RuntimeError" in warning
+    assert "AI summary unavailable (unexpected error: RuntimeError)" in md and "@bob" in md
+
+
+def test_broken_warning_stream_still_posts_owner_row(monkeypatch):
+    def broken_print(*args, **kwargs):
+        raise BrokenPipeError("log stream closed")
+
+    monkeypatch.setattr("changesignal.card.print", broken_print, raising=False)
+    md = build_card(PR, AFFECTED, FakeClient(error=ValueError("boom")))["markdown"]
+    assert "AI summary unavailable (unexpected error: ValueError)" in md
+    assert "| preprocess | @bob" in md

@@ -136,12 +136,14 @@ def ai_draft(pr, affected, client=None):
             api_error = isinstance(e, anthropic.APIError)
         except Exception:  # noqa: BLE001 - SDK missing or broken
             api_error = False
-        detail = f"{type(e).__name__}: {_redact(e)}"
-        if api_error:
-            print(f"::warning::Claude API call failed: {detail}")
-            return None, f"API error: {type(e).__name__}"
-        print(f"::warning::AI card draft failed unexpectedly: {detail}")
-        return None, f"unexpected error: {type(e).__name__}"
+        reason = "API error" if api_error else "unexpected error"
+        warning = "Claude API call failed" if api_error else "AI card draft failed unexpectedly"
+        try:
+            detail = _redact(e).encode("utf-8", "backslashreplace").decode("utf-8")
+            print(f"::warning::{warning}: {type(e).__name__}: {detail}")
+        except Exception:  # noqa: BLE001 - a broken log stream must not prevent the card
+            pass
+        return None, f"{reason}: {type(e).__name__}"
 
 
 def _redact(e, limit=500):
