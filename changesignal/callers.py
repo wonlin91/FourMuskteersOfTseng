@@ -217,17 +217,21 @@ def _assigned_names(node):
     if isinstance(node, ast.AnnAssign):
         targets = [node.target] if node.value is not None else []
     else:
-        targets = list(node.targets)  # a copy: the loop below empties it, and the AST is shared
-    names = []
-    while targets:
-        target = targets.pop()
-        if isinstance(target, ast.Name):
-            names.append(target.id)
-        elif isinstance(target, (ast.Tuple, ast.List)):
-            targets.extend(target.elts)
+        targets = node.targets
+    return {t.id for t in _assignment_targets(targets) if isinstance(t, ast.Name)}
+
+
+def _assignment_targets(targets):
+    """Unpack left to right, keeping attribute and subscript targets intact."""
+    stack = list(reversed(targets))
+    while stack:
+        target = stack.pop()
+        if isinstance(target, (ast.Tuple, ast.List)):
+            stack.extend(reversed(target.elts))
         elif isinstance(target, ast.Starred):
-            targets.append(target.value)
-    return {n for n in names if not (n.startswith("__") and n.endswith("__"))}
+            stack.append(target.value)
+        elif not (isinstance(target, ast.Name) and target.id.startswith("__") and target.id.endswith("__")):
+            yield target
 
 
 def _constant_names(tree):
@@ -358,32 +362,121 @@ def _lambda_scope(func):
     return bound, is_generator
 
 
-def _module_nodes(statements, nested):
+def _literal_bool(expr):
+    """Stop at the first decisive literal or unknown operand, in evaluation order."""
+    if isinstance(expr, ast.Constant) and type(expr.value) is bool:
+        return expr.value
+    if isinstance(expr, ast.BoolOp):
+        stop_on = isinstance(expr.op, ast.Or)
+        for part in expr.values:
+            value = _literal_bool(part)
+            if value is None or value is stop_on:
+                return value
+        return not stop_on
+    return None
+
+
+def _bool_operands(expr):
+    """Split a short-circuit chain into a guaranteed prefix and a possible tail."""
+    always, optional = [], []
+    stop_on = isinstance(expr.op, ast.Or)  # True ends an OR, False ends an AND.
+    dest = always
+    stack = list(reversed(expr.values))
+    while stack:
+        part = stack.pop()
+        if isinstance(part, ast.BoolOp) and type(part.op) is type(expr.op):
+            stack.extend(reversed(part.values))
+            continue
+        literal = _literal_bool(part)
+        if literal is not None:
+            if literal is stop_on:
+                break
+            continue
+        dest.append(part)
+        dest = optional
+    return always, optional
+
+
+def _contains_lambda_call(expressions):
+    stack = list(expressions)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Lambda):
+            return True
+        if isinstance(node, ast.GeneratorExp):
+            stack.append(node.generators[0].iter)
+        else:
+            stack.extend(ast.iter_child_nodes(node.args if isinstance(node, ast.Lambda) else node))
+    return False
+
+
+def _empty_literal(node):
+    # Unpacking can yield any number of items, including none.
+    if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+        return not node.value
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return not node.elts
+    return isinstance(node, ast.Dict) and not node.keys
+
+
+def _nonempty_literal(node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+        return bool(node.value)
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return any(not isinstance(item, ast.Starred) for item in node.elts)
+    return isinstance(node, ast.Dict) and any(key is not None for key in node.keys)
+
+
+def _module_nodes(statements, nested, *, inputs=False, guarded=False):
     """Visit immediate expressions in order. Save deferred bodies for a later pass."""
     stack = list(reversed(statements))
     while stack:
         node = stack.pop()
+        if guarded and isinstance(node, ast.expr):
+            yield node
+            continue
+        if isinstance(node, ast.NamedExpr):
+            # Read the old value before replacing it in an immediate input.
+            if inputs:
+                yield from _module_nodes([node.value], nested, inputs=True)
+                yield node
+            else:
+                stack.append(node.value)
+            continue
         if isinstance(node, ast.GeneratorExp):
             # The outermost iterable is evaluated when the generator is created.
             first, *rest = node.generators
             stack.append(first.iter)
             nested.extend([node.elt, first.target, *first.ifs, *rest])
             continue
-        if isinstance(node, ast.ClassDef):
-            # Evaluate the header in the enclosing scope before entering the class.
-            header = [*node.decorator_list, *getattr(node, "type_params", ()), *node.bases, *node.keywords]
-            yield from _module_nodes(header, nested)
-            yield node
-            continue
         yield node
         if _node_kind(node) != "use":
             continue
         children = list(ast.iter_child_nodes(node))
+        if isinstance(node, ast.arguments):
+            # Defaults precede annotations, with positional defaults evaluated first.
+            defaults = [*node.defaults, *(x for x in node.kw_defaults if x is not None)]
+            if not inputs and _contains_lambda_call(defaults):
+                # A later immediate call sees assignments made in earlier defaults.
+                yield from _module_nodes(defaults, nested, inputs=True, guarded=guarded)
+                defaults = []
+            children = [*defaults, *(arg for arg in children if isinstance(arg, ast.arg))]
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            # Ordinary assignments evaluate the RHS before targets. AugAssign reads its target first.
+            children = [node.value, *(child for child in children if child is not node.value)]
+        elif isinstance(node, ast.Dict):
+            # Even outside a call, a later key can rebind a name read by an earlier value.
+            children = [item for pair in zip(node.keys, node.values) for item in pair if item is not None]
         if isinstance(node, (*FUNCTION_NODES, ast.Lambda)):
             # Defaults and decorators are evaluated at the definition.
             body = [node.body] if isinstance(node, ast.Lambda) else node.body
             nested.extend(body)
-            skipped = set(body)
+            decorators = getattr(node, "decorator_list", ())
+            skipped = set(body).union(decorators)
+            # Track earlier writes within the decorator containing the call.
+            for decorator in decorators:
+                yield from _module_nodes([decorator], nested, guarded=guarded,
+                                         inputs=inputs or _contains_lambda_call([decorator]))
             children = [child for child in children if child not in skipped]
         stack.extend(reversed(children))
 
@@ -395,24 +488,96 @@ def _calls_to_targets(tree, path, targets):
     loaded = set()  # Imported target paths survive rebinding of the local package name.
     nested = defaultdict(list)  # Deferred bodies grouped by captured lambda locals.
     lambda_scopes = [frozenset()]
-    scopes = []  # Module and active class views, each with its own local shadows.
+    scopes = []  # Module and active class views, with local shadows and global declarations.
 
-    def scan(statements, aliases, names, *, in_class=False):
+    def nested_bindings(aliases, names, in_class):
+        if not in_class:
+            return aliases.copy(), names.copy()
+        # Nested expressions skip class locals. A declared global may already
+        # have changed on this path before the branches rejoin.
+        outer_aliases, outer_names = module_aliases.copy(), module_names.copy()
+        _, _, _, declared = scopes[-1]
+        for name in declared:
+            _copy_binding(name, aliases, names, outer_aliases, outer_names)
+        return outer_aliases, outer_names
+
+    def scan(statements, aliases, names, *, in_class=False, inputs=False, on_store=None, guarded=False):
+        def store(name):
+            _hide(name, aliases, names)
+            if on_store:
+                on_store(name)
+
+        # Earlier siblings can bind names before a direct call. Do not look
+        # through a deferred function body or combine separate guarded paths.
+        if not inputs and not guarded:
+            inputs = _contains_lambda_call(
+                node for node in statements
+                if isinstance(node, (ast.expr, ast.Expr, ast.Assign, ast.AnnAssign, ast.AugAssign)))
         captured = lambda_scopes[-1]
-        for kind, nodes in groupby(_module_nodes(statements, nested[captured]), _node_kind):
-            if kind == "import":
+        immediate = _module_nodes(statements, nested[captured], inputs=inputs, guarded=guarded)
+        for kind, nodes in groupby(immediate, _guarded_kind if guarded else _node_kind):
+            if kind == "guarded":
+                # Calls within a single expression share writes. The statement may be skipped.
+                for expr in nodes:
+                    yield from scan([expr], aliases.copy(), names.copy(), in_class=in_class)
+            elif kind == "import":
                 _bind_imports(nodes, package, targets, aliases, names, rebind=in_class)
+            elif kind == "assignment":
+                for stmt in nodes:
+                    if guarded:
+                        # The assignment may be skipped, but its targets share one path.
+                        yield from scan([stmt], aliases.copy(), names.copy(), in_class=in_class)
+                        continue
+                    # Evaluate the RHS once, then bind each unpacked target before the next.
+                    yield from scan([stmt.value], aliases, names, in_class=in_class,
+                                    inputs=True, on_store=on_store)
+                    for target in _assignment_targets(stmt.targets):
+                        if isinstance(target, ast.Name):
+                            store(target.id)
+                        else:
+                            yield from scan([target], aliases, names, in_class=in_class,
+                                            inputs=True, on_store=on_store)
+            elif kind == "input_store":
+                for expr in nodes:
+                    store(expr.target.id)
+            elif kind == "conditional":
+                for expr in nodes:
+                    if isinstance(expr, ast.IfExp):
+                        yield from scan([expr.test], aliases, names, in_class=in_class,
+                                        inputs=inputs, on_store=on_store)
+                        literal = _literal_bool(expr.test)
+                        if literal is not None:
+                            arm = expr.body if literal else expr.orelse
+                            yield from scan([arm], aliases, names, in_class=in_class,
+                                            inputs=inputs, on_store=on_store)
+                            continue
+                        # Only writes common to both alternatives survive the expression.
+                        yes, no = set(), set()
+                        for part, writes in ((expr.body, yes), (expr.orelse, no)):
+                            yield from scan([part], aliases.copy(), names.copy(), in_class=in_class,
+                                            inputs=inputs, on_store=writes.add)
+                        for name in yes & no:
+                            store(name)
+                        continue
+                    if isinstance(expr, ast.BoolOp):
+                        always, optional = _bool_operands(expr)
+                    else:
+                        always, optional = [expr.left, expr.comparators[0]], expr.comparators[1:]
+                    yield from scan(always, aliases, names, in_class=in_class, inputs=inputs, on_store=on_store)
+                    # Reaching a later operand implies that every earlier one ran.
+                    # The whole tail can be skipped, so keep its stores on one private copy.
+                    yield from scan(optional, aliases.copy(), names.copy(), in_class=in_class, inputs=inputs)
             elif kind == "lambda_call":
                 for call in nodes:
                     func = call.func
                     # Defaults and call arguments see the caller, including class locals.
-                    yield from scan([func.args, *call.args, *call.keywords], aliases, names, in_class=in_class)
+                    yield from scan([func.args, *call.args, *call.keywords], aliases, names,
+                                    in_class=in_class, inputs=True, on_store=on_store)
                     bound, is_generator = _lambda_scope(func)
                     if is_generator:
                         nested[captured | bound].append(func.body)
                         continue
-                    outer = (module_aliases, module_names) if in_class else (aliases, names)
-                    local_aliases, local_names = outer[0].copy(), outer[1].copy()
+                    local_aliases, local_names = nested_bindings(aliases, names, in_class)
                     for name in bound:
                         _hide(name, local_aliases, local_names)
                     lambda_scopes.append(captured | bound)
@@ -421,30 +586,49 @@ def _calls_to_targets(tree, path, targets):
             elif kind == "comprehension":
                 for comp in nodes:
                     # Only the first iterable sees the surrounding class namespace.
-                    yield from scan([comp.generators[0].iter], aliases, names, in_class=in_class)
-                    outer = (module_aliases, module_names) if in_class else (aliases, names)
-                    yield from scan_comprehension(comp, *outer)
+                    yield from scan([comp.generators[0].iter], aliases, names, in_class=in_class,
+                                    inputs=inputs, on_store=on_store)
+                    yield from scan_comprehension(comp, *nested_bindings(aliases, names, in_class),
+                                                  on_store=store if inputs else None)
             elif kind == "class":
                 for cls in nodes:
-                    yield from _uses([cls], targets, aliases, names, loaded)  # decorators
-                    yield from scan_body(cls.body, in_class=True)
+                    # Header expressions share the enclosing scope, but a skipped
+                    # class must not overwrite bindings outside that path.
+                    header = [*cls.decorator_list, *getattr(cls, "type_params", ()), *cls.bases, *cls.keywords]
+                    outer = (aliases.copy(), names.copy()) if guarded else (aliases, names)
+                    yield from scan(header, *outer, in_class=in_class, inputs=_contains_lambda_call(header),
+                                    on_store=None if guarded else on_store)
+                    yield from _uses([cls], targets, *outer, loaded)  # decorators
+                    yield from scan_body(cls.body, in_class=True, guarded=guarded)
             else:
                 yield from _uses(nodes, targets, aliases, names, loaded)
 
-    def scan_comprehension(comp, outer_aliases, outer_names):
-        aliases, names = outer_aliases.copy(), outer_names.copy()
+    def scan_comprehension(comp, aliases, names, *, on_store):
+        inputs = on_store is not None
         for index, clause in enumerate(comp.generators):
             if index:
                 yield from scan([clause.iter], aliases, names)
+            # In a directly invoked lambda the iterable has already been read.
+            # A known empty clause skips its targets, filters and the remaining work.
+            if len(lambda_scopes) > 1 and not clause.is_async and _empty_literal(clause.iter):
+                return
             # Each target shadows imports for its filters, subsequent clauses and result.
             for target in ast.walk(clause.target):
                 if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store):
                     _hide(target.id, aliases, names)
-            yield from scan([clause.target, *clause.ifs], aliases, names)
+            yield from scan([clause.target], aliases, names)
+            # A nonempty iterable guarantees its first filter, even when that
+            # filter rejects every item. Later stores may only affect this path.
+            if clause.is_async or not _nonempty_literal(clause.iter):
+                on_store = None
+            for condition in clause.ifs:
+                yield from scan([condition], aliases, names, inputs=inputs, on_store=on_store)
+                if _literal_bool(condition) is not True:
+                    on_store = None
         result = [comp.key, comp.value] if isinstance(comp, ast.DictComp) else [comp.elt]
-        yield from scan(result, aliases, names)
+        yield from scan(result, aliases, names, inputs=inputs, on_store=on_store)
 
-    def scan_body(statements, *, in_class=False):
+    def scan_body(statements, *, in_class=False, guarded=False):
         # Nested classes look up globals, not enclosing class attributes.
         aliases, names = module_aliases, module_names
         if in_class:
@@ -452,12 +636,12 @@ def _calls_to_targets(tree, path, targets):
         # Only declarations in this class apply here, never those in its methods.
         declared = set()
         local = set()
-        scopes.append((aliases, names, local))
+        scopes.append((aliases, names, local, declared))
 
         def update_class_binding(name, *, deleted=False):
             if name in declared:
                 # Global writes change the fallback of every enclosing class.
-                for outer_aliases, outer_names, shadows in scopes[:-1]:
+                for outer_aliases, outer_names, shadows, _ in scopes[:-1]:
                     if name not in shadows:
                         _copy_binding(name, aliases, names, outer_aliases, outer_names)
             elif deleted:
@@ -466,7 +650,15 @@ def _calls_to_targets(tree, path, targets):
             else:
                 local.add(name)
 
-        for stmt in statements:
+        for index, stmt in enumerate(statements):
+            # A module-level getter called by the very next assignment reads
+            # current globals even if a later statement rebinds them.
+            if index and not in_class:
+                match statements[index - 1], stmt:
+                    case (ast.Assign(targets=[ast.Name(id=name)], value=ast.Lambda(args=args, body=ast.Name() as read)),
+                          ast.Assign(targets=[ast.Name()], value=ast.Call(func=ast.Name(id=called), args=[], keywords=[]))):
+                        if called == name and not any(ast.iter_child_nodes(args)):
+                            yield from _uses([read], targets, aliases, names, loaded)
             if in_class and isinstance(stmt, ast.Global):
                 declared.update(stmt.names)
                 continue
@@ -476,7 +668,13 @@ def _calls_to_targets(tree, path, targets):
                     for item in stmt.names:
                         update_class_binding(item.asname or item.name.partition(".")[0])
                 continue
-            yield from scan([stmt], aliases, names, in_class=in_class)
+            # Only propagate input stores from directly evaluated statements.
+            direct = isinstance(stmt, (ast.Expr, ast.Assign, ast.AugAssign, ast.AnnAssign, ast.ClassDef, *FUNCTION_NODES))
+            yield from scan([stmt], aliases, names, in_class=in_class, guarded=guarded or not direct,
+                            on_store=update_class_binding if in_class else None)
+            if isinstance(stmt, ast.Assign) and _node_kind(stmt) == "assignment":
+                # Already bound in order, on a private copy if this statement could be skipped.
+                continue
             # Evaluate the RHS and definition defaults before hiding the old name.
             if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.Delete)):
                 bound = _assigned_names(stmt)
@@ -511,11 +709,21 @@ def _calls_to_targets(tree, path, targets):
             yield from _uses(ast.walk(expr), targets, aliases, names, loaded)
 
 
+def _guarded_kind(node):
+    return "guarded" if isinstance(node, ast.expr) else _node_kind(node)
+
+
 def _node_kind(node):
     if isinstance(node, (ast.Import, ast.ImportFrom)):
         return "import"
     if isinstance(node, ast.ClassDef):
         return "class"
+    if isinstance(node, ast.Assign) and _contains_lambda_call(node.targets):
+        return "assignment"
+    if isinstance(node, ast.NamedExpr):
+        return "input_store"
+    if isinstance(node, (ast.BoolOp, ast.IfExp)) or (isinstance(node, ast.Compare) and len(node.ops) > 1):
+        return "conditional"
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Lambda):
         return "lambda_call"
     if isinstance(node, _EAGER_COMPREHENSIONS):
