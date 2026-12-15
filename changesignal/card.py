@@ -7,6 +7,7 @@ without the AI parts: the AI only explains, it never decides whether a PR can me
 """
 import json
 import os
+import re
 from pathlib import Path
 
 from .reason import description_content
@@ -211,16 +212,36 @@ def _valid_draft(d):
             and strs(d.get("questions_for_owner")))
 
 
+# One pass: an input backslash must never cancel an escape we insert.
+_AI_ESCAPES = str.maketrans({
+    **{c: "\\" + c for c in "\\[]!|*~`"},
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", "@": "＠",
+})
+
+
 def _plain(text, limit=MAX_FIELD_CHARS):
-    """Render AI-written text as one plain line, so it cannot open a code fence, a heading,
-    a table or HTML that would hide the rule-based part of the card."""
+    """Render an untrusted AI field as a single line, separate from rule-owned Markdown."""
     text = " ".join(str(text).split())
     if len(text) > limit:
         text = text[:limit - 1] + "…"
-    text = text.replace("<", "&lt;").replace(">", "&gt;").replace("|", "\\|")
-    if text[:1] in ("#", "-", "*", "+", "=", "`", "~", "\\") or text.split(".", 1)[0].isdigit():
-        text = "\\" + text  # would otherwise start a heading, list, code fence or numbered list
-    return text
+    text = text.translate(_AI_ESCAPES)
+    # Markdown can interpret a whole run at either edge as emphasis (__init__.py).
+    # Escape every delimiter after doubling input backslashes. Leave intraword
+    # runs such as crop_regions and a__b untouched.
+    text = re.sub(r"(?<!\w)_+|(?<!_)_+(?!\w)", lambda m: r"\_" * len(m[0]), text)
+
+    # Escaping link brackets alone leaves GFM bare URLs and GitHub references active.
+    # Use visible full-width separators for those, as for mentions and email above.
+    text = text.replace("://", "：//")
+    text = re.sub(r"(?i)(www)\.", r"\1．", text)
+    text = re.sub(r"#(?=[0-9])", "＃", text)
+    text = re.sub(r"(?i)(GH)-(?=[0-9])", r"\1－", text)
+    text = re.sub(r"(?i)\b[0-9a-f]{7,40}\b", r"`\g<0>`", text)
+
+    # Block markers on the summary line, including both ordered-list delimiters.
+    if text.startswith(("#", "-", "+", "=")):
+        text = "\\" + text
+    return re.sub(r"^([0-9]{1,9})([.)])(?= |$)", r"\1\\\2", text)
 
 
 def _cell(text):
@@ -247,7 +268,7 @@ def build_card(pr, affected, client=None):
         if draft.get("_truncated"):
             lines.append(f"> {L['truncated'].format(n=MAX_DIFF_CHARS)}")
     else:
-        lines.append(f"_{L['no_ai'].format(why=why_not)}_")
+        lines.append(f"_{L['no_ai'].format(why=_plain(why_not))}_")
 
     reason_label = {"given": "reason_ok", "missing": "reason_missing", "unverified": "reason_unverified"}[reason]
     lines += ["", f"**{L['reason']}**", L[reason_label], "", f"**{L['modules']}**", ""]
@@ -272,7 +293,7 @@ def build_card(pr, affected, client=None):
         lines += ["", f"**{L['questions']}** _({L['ai']})_"]
         lines += [f"- [ ] {_plain(q, 300)}" for q in draft["questions_for_owner"][:3]]
     if draft:
-        lines += ["", f"<sub>{L['footer'].format(model=draft['_model'])}</sub>"]
+        lines += ["", f"<sub>{L['footer'].format(model=_plain(draft['_model']))}</sub>"]
 
     markdown = "\n".join(lines)
     if len(markdown) > MAX_CARD_CHARS:
