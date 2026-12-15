@@ -252,10 +252,61 @@ def test_importing_a_constant_without_reading_it_is_not_a_use(tmp_path):
     assert callers(root, {"pipeline/preprocess.py": edit(1)}) == []
 
 
-def test_assigning_a_same_named_variable_is_not_a_read(tmp_path):
+def test_importing_then_only_assigning_a_constant_is_not_a_read(tmp_path):
     root = make_repo(tmp_path, {"pipeline/preprocess.py": CONSTANTS,
-                                "pipeline/scoring.py": "MIN_SIZE = 5\n"})
+                                "pipeline/scoring.py": "from pipeline.preprocess import MIN_SIZE\nMIN_SIZE = 5\n"})
     assert callers(root, {"pipeline/preprocess.py": edit(1)}) == []
+
+
+@pytest.mark.parametrize("binding, ref", [
+    ("from pipeline.preprocess import MIN_SIZE as n", "n"),
+    ("import pipeline.preprocess as pp", "pp.MIN_SIZE"),
+])
+def test_augmented_assignment_reads_the_imported_value(tmp_path, binding, ref):
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": CONSTANTS,
+                                "pipeline/scoring.py": f"{binding}\n{ref} += 1\n"})
+    [found] = callers(root, {"pipeline/preprocess.py": edit(1)})
+    assert (found["symbol"], found["location"]) == ("MIN_SIZE", "pipeline/scoring.py:2")
+
+
+@pytest.mark.parametrize("config, binding, ref", [
+    ("__all__ = ['OTHER']\nOTHER = 1\nconvert = 64\n", "convert", "convert"),
+    ("_convert = 64\n", "convert as _convert", "_convert"),
+    ("__all__ = list()\nconvert = 64\n", "convert", "convert"),
+])
+def test_star_import_preserves_explicit_source(tmp_path, config, binding, ref):
+    modules = [{"name": name, "owner": name, "paths": [f"{name}.py"]}
+               for name in ("utils", "config", "reader")]
+    (tmp_path / "utils.py").write_text("def convert(): return 2\n")
+    (tmp_path / "config.py").write_text(config)
+    (tmp_path / "reader.py").write_text(
+        f"from utils import {binding}\nfrom config import *\nresult = {ref}()\n")
+    patches = {"utils.py": edit(1), "config.py": edit(len(config.splitlines()))}
+    found = find_callers(list(patches), modules, tmp_path, patches)
+    assert [(c["location"], c["changed_file"], c["symbol"]) for c in found] == [
+        ("reader.py:3", "utils.py", "convert")]
+
+
+@pytest.mark.parametrize("config, ref", [
+    ("__all__ = []\nLIMIT = 1\n", "LIMIT"),
+    ("_LIMIT = 1\n", "_LIMIT"),
+])
+def test_star_import_does_not_bind_unexported_names(tmp_path, config, ref):
+    reads = f"{ref} = 2\nfrom pipeline.preprocess import *\nx = {ref}\n"
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": config, "pipeline/scoring.py": reads})
+    assert callers(root, None) == []
+
+
+@pytest.mark.parametrize("exports", [
+    "__all__ = ['_LIMIT']",
+    "__all__: tuple = ('_LIMIT',)",
+    "__all__ = []\n__all__.append('_LIMIT')",
+])
+def test_star_import_can_export_a_private_constant(tmp_path, exports):
+    root = make_repo(tmp_path, {"pipeline/preprocess.py": f"_LIMIT = 1\n{exports}\n",
+                                "pipeline/scoring.py": "from pipeline.preprocess import *\nx = _LIMIT\n"})
+    [found] = callers(root, {"pipeline/preprocess.py": edit(1)})
+    assert (found["symbol"], found["location"]) == ("_LIMIT", "pipeline/scoring.py:2")
 
 
 def test_annotated_tuple_and_multiline_constants_count(tmp_path):
@@ -268,8 +319,11 @@ def test_annotated_tuple_and_multiline_constants_count(tmp_path):
 
 
 def test_bare_annotation_and_dunder_names_are_not_constants(tmp_path):
-    text = "SIZE: int\n__all__ = ['f']\nreal = 1\n"
-    reads = "from pipeline.preprocess import *\n\n\ndef f():\n    return SIZE, __all__, real\n"
+    import ast
+    from changesignal.callers import _changed_symbols
+    text = "SIZE: int\n__all__ = ['real']\nreal = 1\n"
+    assert _changed_symbols(ast.parse(text), None) == {"real"}
+    reads = "from pipeline.preprocess import __all__, real\nresult = __all__, real\n"
     root = make_repo(tmp_path, {"pipeline/preprocess.py": text, "pipeline/scoring.py": reads})
     # No patch: every symbol counts, yet only `real` is a constant worth reporting.
     assert [c["symbol"] for c in callers(root, None)] == ["real"]

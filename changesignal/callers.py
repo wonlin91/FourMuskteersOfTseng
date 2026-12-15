@@ -38,10 +38,13 @@ Known limits (results are "possible" callers, not proof, and some callers are mi
   is not seen until the PR is updated from the base branch.
 - Deleting the last statement of a function when blank lines surround the gap may not mark
   the function as changed.
-- Constants: only plain top-level assignments are tracked. A constant defined inside `if`,
-  `try` or a function, `NAME += 1`, `CONFIG["key"] = ...`, and a change to an attribute or
-  item of a constant (`SETTINGS.size = 64`) are not seen. Every read of the name counts, even
-  where the caller has shadowed it with a local variable.
+- Constants: only plain top-level assignments define changed symbols. Assignments inside
+  `if`, `try` or a function, `NAME += 1`, `CONFIG["key"] = ...` and `SETTINGS.size = 64` do
+  not define one. On the reader side, `NAME += 1` reads the old value. Every read counts,
+  even where the caller has shadowed the name with a local variable.
+- Star imports use a literal list/tuple of strings in `__all__`, or public names when absent.
+  For dynamic exports we keep earlier imports and consider other changed names possible
+  exports. This may miss an override or report a name that is not actually exported.
 - A caller file is attributed to the first module whose path matches it; with overlapping
   paths (`pkg/` and `pkg/report.py`) the more specific owner may not be suggested.
 - Imports are tracked per file, not per function: two functions importing different `load`s
@@ -112,7 +115,7 @@ def find_callers(changed_files, modules, repo_root=".", patches=None, max_snippe
 
 # --- what changed -----------------------------------------------------------------
 def _changed_targets(changed_files, modules, root, patches):
-    """{import name: {"path", "module": module name or None, "symbols": {changed symbol}}}"""
+    """Index changed symbols, constants and star-import visibility by import name."""
     targets = {}
     for path in changed_files:
         if not path.endswith(".py"):
@@ -127,6 +130,7 @@ def _changed_targets(changed_files, modules, root, patches):
             module = _module_of(path, modules)
             targets[_import_name(path)] = {"path": path, "symbols": symbols,
                                            "constants": symbols & _constant_names(tree),
+                                           "star_exports": _star_exports(tree, symbols),
                                            "module": module["name"] if module else None}
     return targets
 
@@ -225,8 +229,40 @@ def _constant_names(tree):
     return names
 
 
+def _star_exports(tree, symbols):
+    """Changed top-level names visible to `import *`, or None for uncertain exports.
+
+    Never evaluate the PR's code. Extra references may mutate the list (e.g. append).
+    """
+    names = {symbol.partition(".")[0] for symbol in symbols}
+    uses = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.alias) and (node.asname or node.name) == "__all__":
+            return None  # imported from another module
+        if isinstance(node, ast.Name) and node.id == "__all__":
+            uses.append(node)
+    if not uses:
+        return {name for name in names if not name.startswith("_")}
+    if len(uses) != 1:
+        return None
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and uses[0] in stmt.targets:
+            value = stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and stmt.target is uses[0]:
+            if stmt.value is None:  # a bare annotation binds nothing
+                return {name for name in names if not name.startswith("_")}
+            value = stmt.value
+        else:
+            continue
+        if isinstance(value, (ast.List, ast.Tuple)) and all(
+                isinstance(e, ast.Constant) and isinstance(e.value, str) for e in value.elts):
+            return names.intersection(e.value for e in value.elts)
+        return None
+    return None
+
+
 def _span(node):
-    first =min([node.lineno] + [d.lineno for d in getattr(node, "decorator_list", [])])
+    first = min([node.lineno] + [d.lineno for d in getattr(node, "decorator_list", [])])
     return range(first, node.end_lineno + 1)
 
 
@@ -261,12 +297,15 @@ def _calls_to_targets(tree, path, targets):
                     yield target, symbol, node.lineno
 
     # A changed constant is read, not called: `MIN_SIZE`, `pp.MIN_SIZE`, `a.b.MIN_SIZE`.
-    # Names being stored to (`MIN_SIZE = 1` in the caller) are the caller's own variable.
+    # AugAssign reads its target before writing it, although the AST marks it Store.
     for node in ast.walk(tree):
-        if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
-            hit = _resolve(_dotted(node), module_aliases, names, targets)
-            if hit and hit[1] in targets[hit[0]]["constants"]:
-                yield hit[0], hit[1], node.lineno
+        if isinstance(node, ast.AugAssign):
+            node = node.target
+        elif not (isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)):
+            continue
+        hit = _resolve(_dotted(node), module_aliases, names, targets)
+        if hit and hit[1] in targets[hit[0]]["constants"]:
+            yield hit[0], hit[1], node.lineno
 
 
 def _imports_of(tree, path, targets):
@@ -294,9 +333,15 @@ def _imports_of(tree, path, targets):
                 if f"{source}.{alias.name}" in targets:  # from a import b (b is the module)
                     module_aliases[local] = f"{source}.{alias.name}"
                 elif source in targets and alias.name == "*":
-                    for symbol in targets[source]["symbols"]:
-                        top = symbol.split(".")[0]
-                        names[top] = (source, top)
+                    exports = targets[source]["star_exports"]
+                    if exports is None:
+                        for symbol in targets[source]["symbols"]:
+                            top = symbol.partition(".")[0]
+                            if top not in module_aliases:
+                                names.setdefault(top, (source, top))
+                    else:
+                        for top in exports:
+                            names[top] = (source, top)
                 elif source in targets:  # from a.b import f [as g]
                     names[local] = (source, alias.name)
     return module_aliases, names
