@@ -485,6 +485,7 @@ def test_class_sibling_imports(tmp_path, reader, hit):
     ("import pkg.a", "import other as pkg", False),
     ("import pkg.b", "import pkg", False),
     ("def later(): import pkg.a", "import pkg.b", False),
+    ("import pkg.a", "import pkg as pkg", True),
 ])
 def test_reload_package_paths(tmp_path, before, after, hit):
     (tmp_path / "pkg").mkdir()
@@ -507,6 +508,13 @@ def test_reload_package_paths(tmp_path, before, after, hit):
     ("from config import *\nclass C:\n    class D: global convert\n    convert = 0\nresult = convert", 5),
     ("from config import *\nclass C:\n    global other\n    other = convert = 0\nresult = convert", 5),
     ("class C:\n    global x\n    from config import other as x, convert\nresult = convert", None),
+    ("class C:\n    from config import convert\n    class D:\n        global convert\n"
+     "        convert = 0\n    result = convert", 6),
+    ("class C:\n    from other import convert\n    class D:\n        global convert\n"
+     "        from config import convert\n    result = convert", None),
+    ("class C:\n    class D:\n        global cfg\n        import config as cfg\n    result = cfg.convert", 5),
+    ("from config import convert\nclass C(base(convert)):\n    global convert\n    convert = 0", 2),
+    ("from config import convert\nclass C(metaclass=meta(convert)):\n    global convert\n    convert = 0", 2),
 ])
 def test_class_global_scope(tmp_path, reader, line):
     (tmp_path / "config.py").write_text("convert = 2\nother = 0\n")

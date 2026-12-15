@@ -353,15 +353,20 @@ def _module_nodes(statements, nested):
             stack.append(first.iter)
             nested.extend([node.elt, first.target, *first.ifs, *rest])
             continue
+        if isinstance(node, ast.ClassDef):
+            # Evaluate the header in the enclosing scope before entering the class.
+            header = [*node.decorator_list, *getattr(node, "type_params", ()), *node.bases, *node.keywords]
+            yield from _module_nodes(header, nested)
+            yield node
+            continue
         yield node
         if isinstance(node, (ast.Import, ast.ImportFrom, *_EAGER_COMPREHENSIONS)):
             continue
         children = list(ast.iter_child_nodes(node))
-        if isinstance(node, (*FUNCTION_NODES, ast.ClassDef, ast.Lambda)):
-            # Defaults, bases and decorators are evaluated at the definition.
+        if isinstance(node, (*FUNCTION_NODES, ast.Lambda)):
+            # Defaults and decorators are evaluated at the definition.
             body = [node.body] if isinstance(node, ast.Lambda) else node.body
-            if not isinstance(node, ast.ClassDef):
-                nested.extend(body)
+            nested.extend(body)
             skipped = set(body)
             children = [child for child in children if child not in skipped]
         stack.extend(reversed(children))
@@ -373,6 +378,7 @@ def _calls_to_targets(tree, path, targets):
     module_aliases, module_names = {}, {}
     loaded = set()  # Imported target paths survive rebinding of the local package name.
     nested = []
+    scopes = []  # Module and active class views, each with its own local shadows.
 
     def scan(statements, aliases, names, *, in_class=False):
         for kind, nodes in groupby(_module_nodes(statements, nested), _node_kind):
@@ -411,17 +417,30 @@ def _calls_to_targets(tree, path, targets):
             aliases, names = aliases.copy(), names.copy()
         # Only declarations in this class apply here, never those in its methods.
         declared = set()
+        local = set()
+        scopes.append((aliases, names, local))
+
+        def update_class_binding(name, *, deleted=False):
+            if name in declared:
+                # Global writes change the fallback of every enclosing class.
+                for outer_aliases, outer_names, shadows in scopes[:-1]:
+                    if name not in shadows:
+                        _copy_binding(name, aliases, names, outer_aliases, outer_names)
+            elif deleted:
+                local.discard(name)
+                _copy_binding(name, module_aliases, module_names, aliases, names)
+            else:
+                local.add(name)
+
         for stmt in statements:
             if in_class and isinstance(stmt, ast.Global):
                 declared.update(stmt.names)
                 continue
             if isinstance(stmt, (ast.Import, ast.ImportFrom)):
                 _bind_imports([stmt], package, targets, aliases, names, rebind=True, loaded=loaded)
-                if declared:
+                if in_class:
                     for item in stmt.names:
-                        local = item.asname or item.name.partition(".")[0]
-                        if local in declared:
-                            _copy_binding(local, aliases, names, module_aliases, module_names)
+                        update_class_binding(item.asname or item.name.partition(".")[0])
                 continue
             yield from scan([stmt], aliases, names, in_class=in_class)
             # Evaluate the RHS and definition defaults before hiding the old name.
@@ -434,13 +453,10 @@ def _calls_to_targets(tree, path, targets):
             else:
                 continue
             for name in bound:
-                if in_class and isinstance(stmt, ast.Delete) and name not in declared:
-                    # Removing a class attribute exposes only the current global.
-                    _copy_binding(name, module_aliases, module_names, aliases, names)
-                else:
-                    _hide(name, aliases, names)
-                    if name in declared:
-                        _hide(name, module_aliases, module_names)
+                _hide(name, aliases, names)
+                if in_class:
+                    update_class_binding(name, deleted=isinstance(stmt, ast.Delete))
+        scopes.pop()
 
     yield from scan_body(tree.body)
     if nested:
@@ -530,13 +546,15 @@ def _bind_imports(nodes, package, targets, module_aliases, names, *, rebind=Fals
         if isinstance(node, ast.Import):
             for alias in node.names:
                 root = alias.name.partition(".")[0]
+                # Both "import pkg" and "import pkg as pkg" bind the root package.
+                binds_root = alias.asname is None or alias.asname == alias.name
                 if rebind:
-                    _hide(alias.asname or root, module_aliases, names, keep_package=alias.asname is None)
+                    _hide(alias.asname or root, module_aliases, names, keep_package=binds_root)
                 for target in targets:
                     direct = alias.name == target or alias.name.startswith(target + ".")
                     if loaded is not None and direct:
                         loaded.add(target)
-                    if alias.asname:
+                    if not binds_root:
                         if alias.name == target:  # import a.b as x
                             module_aliases[alias.asname] = target
                     elif direct or (loaded is not None and target in loaded

@@ -330,6 +330,20 @@ def test_star_import_reviewer_requests_follow_read_order(tmp_path, monkeypatch, 
                  4, id="class_global_local_store"),
     pytest.param("config.py", "convert", "from config import *\nclass C:\n    def f(self): global convert\n"
                  "    convert = 0\nresult = convert", 5, id="class_global_method"),
+    pytest.param("config.py", "convert", "class C:\n    class D:\n        global convert\n"
+                 "        from config import convert\n    result = convert", 5, id="live_global_import"),
+    pytest.param("config.py", "convert", "class C:\n    convert = 7\n    class D:\n        global convert\n"
+                 "        from config import convert\n    result = convert", None, id="live_global_shadow"),
+    pytest.param("config.py", "convert", "from config import convert\nclass C:\n    class D:\n"
+                 "        global convert\n        convert = 0\n    result = convert", None, id="live_global_store"),
+    pytest.param("config.py", "convert", "from helpers import register\nfrom config import convert\n"
+                 "@register(convert)\nclass C:\n    global convert\n    convert = 0", 3, id="header_decorator"),
+    pytest.param("config.py", "convert", "from helpers import register\nconvert = 0\n@register(convert)\n"
+                 "class C:\n    global convert\n    from config import convert", None, id="header_later_import"),
+    pytest.param("pkg/a.py", "X", "import pkg.a\nclass C:\n    import pkg as pkg\n    result = pkg.a.X",
+                 4, id="root_alias_loaded"),
+    pytest.param("pkg/a.py", "X", "import pkg.b\nclass C:\n    import pkg as pkg\n    result = pkg.a.X",
+                 None, id="root_alias_unloaded"),
 ])
 def test_class_reader_requests(tmp_path, monkeypatch, approved, source, symbol, reader, line):
     monkeypatch.setattr("changesignal.main.REPO_ROOT", tmp_path)
