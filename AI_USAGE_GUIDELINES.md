@@ -7,7 +7,7 @@ Version 2026-12-14 (history at the end). Each rule can be checked by a reviewer 
 | Tool | We use it for | We do not use it for |
 |---|---|---|
 | Claude Code, Codex, ChatGPT (coding assistants) | First drafts of code, tests and docs from a spec or issue we wrote; explaining unfamiliar code | Deciding what to merge; writing someone else's review; DECISIONS.md reasoning no team member agreed to |
-| Codex, or a new AI session that has not seen the author's conversation (independent reviewer) | Reviewing AI-generated code before a teammate reviews it (R5) | Approving PRs; replacing the human review |
+| A different tool from the one that wrote the code, or a fresh session with only the diff and issue and no access to the author's conversation | Reviewing AI-generated code before a teammate reviews it (R5) | Approving PRs; replacing the human review |
 | Claude API inside ChangeSignal (`claude-opus-5-5`) | Drafting the impact card text: what changed, what might break, checks for the owner | Deciding who must sign off or whether a PR can merge: that is rule-based (`modules.yml`) and human (owner approval) |
 
 ## 2. How we document AI use
@@ -47,4 +47,3 @@ The **code steward** has the final say on whether AI-generated code is good enou
 | Week 3 | Not kept in the repository | We have no copy, so we cannot show what changed from it |
 | 2026-11-24 | First written version, R1–R9, rewritten from Week 12 evidence (PR #31) | Week 12 cross-team review and the slide-4 PR count (evidence above) |
 | 2026-12-14 | R5: an independent AI review no longer has to be Codex; fallback is two human approvals | Codex unavailable (evidence above) |
-
