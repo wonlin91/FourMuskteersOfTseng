@@ -414,6 +414,50 @@ def test_star_import_call_and_read_order(tmp_path, reader, expected):
         (source, f"reader.py:{line}", "convert") for source, line in expected]
 
 
+@pytest.mark.parametrize("body, line", [
+    ("convert = (lambda: convert)()", 2),
+    ("convert = (lambda: ((convert := 0), convert))()", None),
+    ("convert = (lambda: (lambda: (convert := 0), convert))()", 2),
+    ("convert = (lambda: (lambda x=(convert := 0): x, convert))()", None),
+    ("convert = (lambda x=convert: (convert := x))()", 2),
+    ("g = (lambda: ((convert := 0), (yield convert)))()", None),
+    ("g = (lambda: ((convert := 0), lambda: convert))()\nread = convert", 3),
+    ("convert = convert + 1", 2),
+    ("result = (lambda convert: convert)(0)", None),
+    ("result = (lambda convert, /: convert)(0)", None),
+    ("result = (lambda *, convert: convert)(convert=0)", None),
+    ("result = (lambda *convert: convert)()", None),
+    ("result = (lambda **convert: convert)()", None),
+    ("convert = (lambda convert=convert: convert)()", 2),
+    ("convert = (lambda *, convert=convert: convert)()", 2),
+    ("convert = (lambda convert: convert)(convert)", 2),
+    ("convert = (lambda convert: convert)(convert=convert)", 2),
+    ("read = lambda: convert\nconvert = 0\nresult = read()", None),
+    ("read = lambda: convert\nresult = read()", 2),
+    ("g = (lambda convert: (yield convert))(0)", None),
+    ("g = (lambda convert: lambda: convert)(0)", None),
+    ("g = (lambda: (yield convert))()", 2),
+    ("g = (lambda: lambda: convert)()", 2),
+    ("g = (lambda x: (yield convert))(0)\nconvert = 0", None),
+    ("g = (lambda x: lambda: convert)(0)\nconvert = 0", None),
+    ("g = (lambda convert: lambda: convert)(0)\nread = lambda: convert", 3),
+    ("convert = (lambda: (yield convert))()", None),
+    ("convert = (lambda: (yield from (convert,)))()", None),
+    ("convert = (lambda: lambda: convert)()", None),
+    ("convert = (lambda: (convert for _ in (0,)))()", None),
+    ("convert = (lambda: (convert, lambda: (yield 0)))()", 2),
+    ("class C:\n    convert = 0\n    result = (lambda: convert)()\nconvert = 0", 4),
+    ("class C:\n    convert = 0\n    result = (lambda x=convert: x)()", None),
+])
+def test_immediate_lambda_bindings(tmp_path, body, line):
+    (tmp_path / "config.py").write_text("convert = 2\n")
+    (tmp_path / "reader.py").write_text(f"from config import convert\n{body}\n")
+    modules = [{"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    found = find_callers(["config.py"], modules, tmp_path)
+    assert [(c["location"], c["changed_file"], c["symbol"]) for c in found] == (
+        [(f"reader.py:{line}", "config.py", "convert")] if line else [])
+
+
 @pytest.mark.parametrize("expression, hit", [
     ("[convert for _ in (0,)]", True),
     ("{convert for _ in (0,)}", True),

@@ -467,6 +467,8 @@ def test_star_import_reviewer_requests_follow_read_order(tmp_path, monkeypatch, 
 
 @pytest.mark.parametrize("approved", [False, True])
 @pytest.mark.parametrize("source, symbol, reader, line", [
+    pytest.param("config.py", "convert", "from config import convert\nconvert = (lambda: convert)()",
+                 2, id="immediate_lambda"),
     ("config.py", "convert", "from config import convert\nclass C:\n    convert = 7\n    xs = [convert for _ in (0,)]", 4),
     ("pkg/a.py", "X", "class C:\n    import pkg.a\n    import pkg.b\n    result = pkg.a.X", 4),
     ("pkg/a.py", "X", "import pkg.a\nclass C:\n    import pkg.b as pkg\n    del pkg\n    result = pkg.a.X", 5),

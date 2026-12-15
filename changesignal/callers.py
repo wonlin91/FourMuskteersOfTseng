@@ -59,6 +59,7 @@ to sign off; only owners of touched paths are (see main.reconcile and CP1's huma
 import ast
 import os
 import re
+from collections import defaultdict
 from importlib.machinery import EXTENSION_SUFFIXES
 from itertools import groupby
 from pathlib import Path
@@ -342,6 +343,21 @@ def _span(node):
 _EAGER_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp)
 
 
+def _lambda_scope(func):
+    """Collect local bindings and yields. Nested defaults belong here, nested bodies do not."""
+    bound = {arg.arg for arg in ast.iter_child_nodes(func.args) if isinstance(arg, ast.arg)}
+    is_generator = False
+    stack = [func.body]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.Yield, ast.YieldFrom)):
+            is_generator = True
+        elif isinstance(node, ast.NamedExpr):
+            bound.add(node.target.id)
+        stack.extend(ast.iter_child_nodes(node.args if isinstance(node, ast.Lambda) else node))
+    return bound, is_generator
+
+
 def _module_nodes(statements, nested):
     """Visit immediate expressions in order. Save deferred bodies for a later pass."""
     stack = list(reversed(statements))
@@ -360,7 +376,7 @@ def _module_nodes(statements, nested):
             yield node
             continue
         yield node
-        if isinstance(node, (ast.Import, ast.ImportFrom, *_EAGER_COMPREHENSIONS)):
+        if _node_kind(node) != "use":
             continue
         children = list(ast.iter_child_nodes(node))
         if isinstance(node, (*FUNCTION_NODES, ast.Lambda)):
@@ -377,13 +393,31 @@ def _calls_to_targets(tree, path, targets):
     package = _package_of(path)
     module_aliases, module_names = {}, {}
     loaded = set()  # Imported target paths survive rebinding of the local package name.
-    nested = []
+    nested = defaultdict(list)  # Deferred bodies grouped by captured lambda locals.
+    lambda_scopes = [frozenset()]
     scopes = []  # Module and active class views, each with its own local shadows.
 
     def scan(statements, aliases, names, *, in_class=False):
-        for kind, nodes in groupby(_module_nodes(statements, nested), _node_kind):
+        captured = lambda_scopes[-1]
+        for kind, nodes in groupby(_module_nodes(statements, nested[captured]), _node_kind):
             if kind == "import":
                 _bind_imports(nodes, package, targets, aliases, names, rebind=in_class)
+            elif kind == "lambda_call":
+                for call in nodes:
+                    func = call.func
+                    # Defaults and call arguments see the caller, including class locals.
+                    yield from scan([func.args, *call.args, *call.keywords], aliases, names, in_class=in_class)
+                    bound, is_generator = _lambda_scope(func)
+                    if is_generator:
+                        nested[captured | bound].append(func.body)
+                        continue
+                    outer = (module_aliases, module_names) if in_class else (aliases, names)
+                    local_aliases, local_names = outer[0].copy(), outer[1].copy()
+                    for name in bound:
+                        _hide(name, local_aliases, local_names)
+                    lambda_scopes.append(captured | bound)
+                    yield from scan([func.body], local_aliases, local_names)
+                    lambda_scopes.pop()
             elif kind == "comprehension":
                 for comp in nodes:
                     # Only the first iterable sees the surrounding class namespace.
@@ -459,12 +493,22 @@ def _calls_to_targets(tree, path, targets):
         scopes.pop()
 
     yield from scan_body(tree.body)
-    if nested:
+    if ordinary := nested.pop(frozenset(), []):
         # Use final module bindings plus the existing approximation for local
         # imports in deferred bodies. Class imports are not globals for methods.
-        bodies = ast.Module(body=nested, type_ignores=[])
+        bodies = ast.Module(body=ordinary, type_ignores=[])
         _bind_imports(ast.walk(bodies), package, targets, module_aliases, module_names)
         yield from _uses(ast.walk(bodies), targets, module_aliases, module_names, loaded)
+
+    # A deferred expression still sees final globals, except for captured lambda locals.
+    for captured, expressions in nested.items():
+        if not expressions:
+            continue
+        aliases, names = module_aliases.copy(), module_names.copy()
+        for name in captured:
+            _hide(name, aliases, names)
+        for expr in expressions:
+            yield from _uses(ast.walk(expr), targets, aliases, names, loaded)
 
 
 def _node_kind(node):
@@ -472,6 +516,8 @@ def _node_kind(node):
         return "import"
     if isinstance(node, ast.ClassDef):
         return "class"
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Lambda):
+        return "lambda_call"
     if isinstance(node, _EAGER_COMPREHENSIONS):
         return "comprehension"
     return "use"
