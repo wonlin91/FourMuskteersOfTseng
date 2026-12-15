@@ -254,6 +254,67 @@ def _cell(text):
     return str(text).replace("|", "\\|").replace("\n", " ")
 
 
+def _file_cell(files, limit, *, compact=False):
+    """Stop at the first path that won't fit, without joining the entire list."""
+    shown = []
+    for path in files:
+        if len(path) + 2 > limit:  # backticks alone would put it over
+            break
+        item = _cell(f"`{path}`")
+        if len(item) > limit:  # escaped pipes also take space
+            break
+        shown.append(item)
+        limit -= len(item) + len(", ")
+    # Back up by whole paths until the separator and exact count also fit.
+    while len(shown) < len(files):
+        omitted = len(files) - len(shown)
+        marker = f"+{omitted}" if compact else f"… (+{omitted})"
+        if len(marker) <= limit:
+            return ", ".join([*shown, marker]), omitted
+        if not shown:
+            return "", omitted
+        limit += len(shown.pop()) + len(", ")
+    return ", ".join(shown), 0
+
+
+def _fill_file_rows(lines, rows):
+    """The empty cells already leave room for every owner, caller and newline."""
+    available = MAX_CARD_CHARS - sum(map(len, lines)) - (len(lines) - 1)
+    remaining = available
+    for index, prefix, files in rows:
+        cell, omitted = _file_cell(files, remaining)
+        if omitted:
+            break
+        lines[index] = f"{prefix}{cell} |"
+        remaining -= len(cell)
+    else:
+        return False
+
+    # A complete escaped cell can be shorter than its omission count. Probe
+    # only up to the marker length, even for very large file lists.
+    reserves = []
+    for _, _, files in rows:
+        cell, _ = _file_cell(files, len(f"… (+{len(files)})"))
+        reserves.append(len(cell))
+    compact = sum(reserves) > available
+    if compact:
+        # Even a single nonempty path with backticks is longer than "+1".
+        reserves = [len(f"+{len(files)}") for _, _, files in rows]
+    spare = available - sum(reserves)
+    path_cap = MAX_CARD_CHARS // (2 * MAX_ROWS)
+    for (index, prefix, files), reserve in zip(rows, reserves):
+        if spare < 0:
+            # Not all counts fit. Keep whole counts in row order, never cut an owner.
+            limit = min(available, reserve)
+        else:
+            limit = reserve + min(spare, path_cap + len(", "))
+        cell, _ = _file_cell(files, limit, compact=compact)
+        lines[index] = f"{prefix}{cell} |"
+        available -= len(cell)
+        spare += reserve - len(cell)
+    return True
+
+
 def build_card(pr, affected, client=None):
     """pr = {"number", "title", "body", "author", "head_sha", "diff"}
     -> {"markdown": str, "reason_missing": bool}
@@ -278,16 +339,22 @@ def build_card(pr, affected, client=None):
 
     reason_label = {"given": "reason_ok", "missing": "reason_missing", "unverified": "reason_unverified"}[reason]
     lines += ["", f"**{L['reason']}**", L[reason_label], "", f"**{L['modules']}**", ""]
+    paths_cut = False
     if affected:
         lines += [L["cols"], "|---|---|---|---|"]
+        file_rows = []
         for a in affected[:MAX_ROWS]:
-            where = a.get("location") or ", ".join(f"`{f}`" for f in a.get("files", []))
             how = L.get(a["kind"], a["kind"])
             if a["kind"] == "possible_caller" and a.get("symbol"):
                 how += f": `{a['symbol']}`"
-            lines.append(f"| {_cell(a['module'])} | @{a['owner']} | {how} | {_cell(where)} |")
+            prefix = f"| {_cell(a['module'])} | @{a['owner']} | {how} | "
+            location = a.get("location") or ""
+            if not location and a.get("files"):
+                file_rows.append((len(lines), prefix, a["files"]))
+            lines.append(f"{prefix}{_cell(location)} |")
         if len(affected) > MAX_ROWS:
             lines += ["", L["more_rows"].format(n=len(affected) - MAX_ROWS)]
+        paths_cut = _fill_file_rows(lines, file_rows)
     else:
         lines.append(L["none"])
 
@@ -302,6 +369,6 @@ def build_card(pr, affected, client=None):
         lines += ["", f"<sub>{L['footer'].format(model=_plain(draft['_model']))}</sub>"]
 
     markdown = "\n".join(lines)
-    if len(markdown) > MAX_CARD_CHARS:
+    if paths_cut or len(markdown) > MAX_CARD_CHARS:
         markdown = markdown[:MAX_CARD_CHARS] + "\n\n" + L["cut"]
     return {"markdown": markdown, "reason_missing": reason_missing}
