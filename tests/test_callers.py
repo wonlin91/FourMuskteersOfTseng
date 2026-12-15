@@ -344,6 +344,13 @@ def test_star_import_uncertain_length_read(tmp_path, body):
     ("import math", "lib/math.pyc"),
     ("import math", "src/math.cpython-311-x86_64-linux-gnu.so"),
     ("import math", "src/math/__init__.pyd"),
+    ("from __future__ import annotations", "__future__/__INIT__.py"),
+    ("from __future__ import annotations", "src/__FUTURE__/__init__.PY"),
+    ("import math", "math.PYD"),
+    ("import math", "math.so"),
+    ("import math", "math.abi3.so"),
+    ("import math", "math.cp313t-win_amd64.pyd"),
+    ("import math", "src/math/__INIT__.cpython-313-darwin.so"),
 ])
 def test_star_import_length_read_with_local_module(tmp_path, prefix, shadow):
     local = tmp_path / shadow
@@ -359,6 +366,9 @@ def test_star_import_length_read_with_local_module(tmp_path, prefix, shadow):
     ("import math", "math.md"),
     ("import math", "math/README.md"),
     ("import math", "math.notes.py"),
+    ("import math", "math.notes.so"),
+    ("import math", "math.notes.pyd"),
+    ("from __future__ import annotations", "__future__/__INIT__.notes.so"),
     ("import math", "src/math.py.bak"),
     ("import math", "math.pyi"),
     ("import math", "src/__future__.py"),

@@ -58,6 +58,7 @@ to sign off; only owners of touched paths are (see main.reconcile and CP1's huma
 import ast
 import os
 import re
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 from .modules import _matches
@@ -483,23 +484,26 @@ def _python_files(root):
 
     for folder, dirs, files in os.walk(root, onerror=scan_failed):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
-        for name in imports.intersection(dirs):
-            if (Path(folder) / name).is_symlink():
-                shadows.add(name)  # do not follow a link to inspect the package
+        for name in dirs:
+            if name.casefold() in imports and (Path(folder) / name).is_symlink():
+                shadows.add(name.casefold())  # do not follow a link to inspect the package
         for name in sorted(files):
             if name.endswith(".py"):
                 paths.append((Path(folder) / name).relative_to(root).as_posix())
 
-            # Count module and package filenames even outside owned paths. Never
-            # load them. Native extensions can have an ABI tag before the suffix.
-            if name.endswith((".py", ".pyw", ".pyc")):
-                stem = name.rpartition(".")[0]
-            elif name.endswith((".so", ".pyd")):
-                stem = name.partition(".")[0]
-            else:
+            # A reader may run on a case-insensitive filesystem. Fold names only
+            # for this shadow check, never for the paths used to resolve callers.
+            stem, _, suffix = name.casefold().rpartition(".")
+            if suffix in {"so", "pyd"}:
+                stem, _, tag = stem.partition(".")
+                # Keep plain extensions, host suffixes and potential foreign ABI
+                # tags (cp313t-win_amd64, abi3, etc.). Ignore words like "notes".
+                if tag.isalpha() and f".{tag}.{suffix}" not in EXTENSION_SUFFIXES:
+                    continue
+            elif suffix not in {"py", "pyw", "pyc"}:
                 continue
             if stem == "__init__":
-                stem = Path(folder).name
+                stem = Path(folder).name.casefold()
             if stem in imports:
                 shadows.add(stem)
     return paths, shadows
