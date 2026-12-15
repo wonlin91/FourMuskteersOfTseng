@@ -119,31 +119,73 @@ def _user_message(pr, affected, language):
 
 
 def ai_draft(pr, affected, client=None):
-    """Ask Claude for the card text. Returns (draft dict or None, why-not message or None)."""
+    """Ask Claude for the card text. Returns (draft dict or None, why-not message or None).
+
+    Fail-soft (CLAUDE.md invariant 2): any exception while building the client, building
+    the message, calling the API or reading the reply returns (None, reason), so the
+    rule-based card is still posted. The card shows only the exception type; the log also
+    shows the message, with the API key replaced by ***.
+    """
+    if client is None and not (os.environ.get("ANTHROPIC_API_KEY") or "").strip():
+        return None, "no API key configured"
+    try:
+        return _ai_draft(pr, affected, client)
+    except Exception as e:  # noqa: BLE001 - the card must never crash the run
+        try:
+            import anthropic
+            api_error = isinstance(e, anthropic.APIError)
+        except Exception:  # noqa: BLE001 - SDK missing or broken
+            api_error = False
+        reason = "API error" if api_error else "unexpected error"
+        warning = "Claude API call failed" if api_error else "AI card draft failed unexpectedly"
+        _warn(f"{warning}: {type(e).__name__}: ", e)
+        return None, f"{reason}: {type(e).__name__}"
+
+
+def _warn(prefix, detail):
+    """A diagnostic failure must never replace the original fallback reason."""
+    try:
+        print(f"::warning::{prefix}{_redact(detail)}")
+    except Exception:  # noqa: BLE001 - the log stream may be unusable
+        pass
+
+
+def _redact(e, limit=500):
+    """Format the warning detail for the Action log with the API key replaced by ***."""
+    import sys
+
+    try:
+        text = str(e)
+    except Exception:  # noqa: BLE001 - a broken __str__ must not crash the fallback
+        return "<message unavailable>"
+    key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+    if key:
+        text = text.replace(key, "***")
+    text = " ".join(text.split())  # one line, so it cannot start a new workflow command
+    # Escape unsupported characters before measuring the final one-line message.
+    encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+    text = text.encode(encoding, "backslashreplace").decode(encoding)
+    return text[:limit - 3] + "..." if len(text) > limit else text
+
+
+def _ai_draft(pr, affected, client):
     if client is None:
-        if not (os.environ.get("ANTHROPIC_API_KEY") or "").strip():
-            return None, "no API key configured"
         import anthropic
         client = anthropic.Anthropic()
-    import anthropic
 
     text, truncated = _user_message(pr, affected, _labels()["language"])
-    try:
-        resp = client.beta.messages.create(
-            model=MODEL,
-            max_tokens=16000,
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",  # if the model declines, the API retries on a fallback model
-            system=PROMPT,
-            output_config={"effort": "medium",
-                           "format": {"type": "json_schema", "schema": CARD_SCHEMA}},
-            messages=[{"role": "user", "content": text}],
-        )
-    except anthropic.APIError as e:
-        print(f"::warning::Claude API call failed: {type(e).__name__}: {e}")
-        return None, f"API error: {type(e).__name__}"
+    resp = client.beta.messages.create(
+        model=MODEL,
+        max_tokens=16000,
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",  # if the model declines, the API retries on a fallback model
+        system=PROMPT,
+        output_config={"effort": "medium",
+                       "format": {"type": "json_schema", "schema": CARD_SCHEMA}},
+        messages=[{"role": "user", "content": text}],
+    )
     if resp.stop_reason != "end_turn":
-        print(f"::warning::Claude stopped with stop_reason={resp.stop_reason}")
+        _warn("Claude stopped with stop_reason=", resp.stop_reason)
         return None, f"model stopped early ({resp.stop_reason})"
     try:
         draft = json.loads(next(b.text for b in resp.content if b.type == "text"))

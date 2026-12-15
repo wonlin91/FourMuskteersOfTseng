@@ -1,9 +1,11 @@
 """Impact card tests with a fake Claude client (no network, no cost)."""
+import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import anthropic
+import pytest
 
 from changesignal.card import build_card
 
@@ -61,10 +63,15 @@ def test_ai_saying_no_reason_flags_missing_reason():
     assert md["reason_missing"] and "No reason given" in md["markdown"]
 
 
-def test_api_error_still_posts_rule_based_card():
-    err = anthropic.APIConnectionError(request=None)  # no need to import the SDK's HTTP library
+def test_api_error_still_posts_rule_based_card(monkeypatch, capsys):
+    secret = "test-key-for-api-error"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+    err = anthropic.APIConnectionError(message=f"connection failed: {secret}", request=None)
     md = build_card(PR, AFFECTED, FakeClient(error=err))["markdown"]
-    assert "AI summary unavailable" in md and "@bob" in md
+    out = capsys.readouterr().out
+    assert "AI summary unavailable (API error: APIConnectionError)" in md and "@bob" in md
+    assert "::warning::Claude API call failed: APIConnectionError: connection failed: ***" in out
+    assert secret not in out and "connection failed" not in md and secret not in md
 
 
 def test_refusal_or_cutoff_still_posts_card():
@@ -146,3 +153,114 @@ def test_long_module_list_is_capped():
     many = [dict(AFFECTED[0], module=f"m{i}", owner=f"o{i}") for i in range(60)]
     md = build_card(PR, many)["markdown"]
     assert "and 35 more" in md and len(md) < 60_000
+
+
+# Issue #41: any exception in the AI step must fall back to the rule-based card.
+
+def test_unexpected_error_from_create_still_posts_rule_based_card(capsys):
+    result = build_card(PR, AFFECTED, FakeClient(error=RuntimeError("boom")))
+    md = result["markdown"]
+    assert "AI summary unavailable" in md and "unexpected error: RuntimeError" in md
+    assert "| preprocess | @bob" in md and "@bob" in md
+    assert "::warning::" in capsys.readouterr().out
+
+
+def test_sdk_rejecting_fallbacks_still_posts_card():
+    err = TypeError("create() got an unexpected keyword argument 'fallbacks'")
+    md = build_card(PR, AFFECTED, FakeClient(error=err))["markdown"]
+    assert "AI summary unavailable" in md and "TypeError" in md and "@bob" in md
+
+
+def test_error_building_message_still_posts_card(monkeypatch):
+    import changesignal.card as card
+
+    def broken(*args, **kwargs):
+        raise KeyError("module")
+    monkeypatch.setattr(card, "_user_message", broken)
+    client = FakeClient(DRAFT)
+    md = build_card(PR, AFFECTED, client)["markdown"]
+    assert "AI summary unavailable" in md and "KeyError" in md and "@bob" in md
+    assert client.calls == []
+
+
+def test_error_building_client_still_posts_card_and_hides_key(monkeypatch, capsys):
+    secret = "sk-ant-test-SECRET-123"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+
+    def broken_client(*args, **kwargs):
+        raise ValueError(f"bad key {secret}")
+    monkeypatch.setattr(anthropic, "Anthropic", broken_client)
+    md = build_card(PR, AFFECTED)["markdown"]
+    out = capsys.readouterr().out
+    assert "AI summary unavailable" in md and "ValueError" in md and "@bob" in md
+    assert "::warning::" in out and "ValueError: bad key ***" in out
+    assert secret not in out and secret not in md
+
+
+def test_log_shows_error_message_but_card_shows_only_type(capsys):
+    md = build_card(PR, AFFECTED, FakeClient(error=RuntimeError("boom\n::error::fake")))["markdown"]
+    out = capsys.readouterr().out
+    assert "RuntimeError: boom ::error::fake" in out  # message kept for debugging, on one line
+    assert "\n::error::" not in out
+    assert "boom" not in md  # the public card shows only the type
+
+
+def test_malformed_response_object_still_posts_card():
+    class Broken(FakeClient):
+        def _create(self, **kwargs):
+            return SimpleNamespace(stop_reason="end_turn", content=None)  # not iterable
+    md = build_card(PR, AFFECTED, Broken())["markdown"]
+    assert "AI summary unavailable (unexpected error: TypeError)" in md and "@bob" in md
+
+
+def test_unencodable_error_message_still_warns_and_posts_card(monkeypatch):
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="strict")
+    monkeypatch.setattr("sys.stdout", stream)
+    md = build_card(PR, AFFECTED, FakeClient(error=RuntimeError("bad \ud800")))["markdown"]
+    stream.flush()
+    warning = stream.buffer.getvalue().decode("utf-8")
+    assert "::warning::" in warning and "RuntimeError" in warning
+    assert "AI summary unavailable (unexpected error: RuntimeError)" in md and "@bob" in md
+
+
+def test_broken_warning_stream_still_posts_owner_row(monkeypatch):
+    def broken_print(*args, **kwargs):
+        raise BrokenPipeError("log stream closed")
+
+    monkeypatch.setattr("changesignal.card.print", broken_print, raising=False)
+    md = build_card(PR, AFFECTED, FakeClient(error=ValueError("boom")))["markdown"]
+    assert "AI summary unavailable (unexpected error: ValueError)" in md
+    assert "| preprocess | @bob" in md
+
+
+@pytest.mark.parametrize("error", [BrokenPipeError(), UnicodeEncodeError("ascii", "é", 0, 1, "strict")])
+def test_refusal_survives_warning_failure(monkeypatch, error):
+    def broken_print(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr("changesignal.card.print", broken_print, raising=False)
+    md = build_card(PR, AFFECTED, FakeClient(stop_reason="refusal"))["markdown"]
+    assert "AI summary unavailable (model stopped early (refusal))" in md
+    assert "| preprocess | @bob" in md
+
+
+@pytest.mark.parametrize("size", [500, 501, 2000])
+def test_ascii_api_warning_is_bounded_and_redacted(monkeypatch, size):
+    secret = "synthetic-key"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="ascii", errors="strict", newline="\n")
+    monkeypatch.setattr("sys.stdout", stream)
+    if size == 2000:
+        message = f"bad {secret}\r\n::error::雪 {secret}\té".ljust(size, "x")
+        expected = r"bad *** ::error::\u96ea *** \xe9" + "x" * size
+    else:
+        message = expected = "x" * size
+    err = anthropic.APIConnectionError(message=message, request=None)
+    md = build_card(PR, AFFECTED, FakeClient(error=err))["markdown"]
+    stream.flush()
+    warning = stream.buffer.getvalue().decode("ascii")
+    detail = expected if size == 500 else expected[:497] + "..."
+    assert warning == f"::warning::Claude API call failed: APIConnectionError: {detail}\n"
+    assert secret not in warning and secret not in md
+    assert "AI summary unavailable (API error: APIConnectionError)" in md
+    assert "| preprocess | @bob" in md
