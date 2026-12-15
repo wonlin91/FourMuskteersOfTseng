@@ -8,6 +8,8 @@ Approach (static, stdlib only):
 2. Parse the file with `ast`. A top-level function, class or method (reported as
    `Class.method`) is "changed" when its line span (decorators included) contains a touched
    line. A class counts as changed when lines outside its methods change, or its __init__.
+   A top-level constant (`NAME = ...`, `NAME: int = ...`, `A, B = ...`; dunder names such as
+   `__all__` are ignored) counts when its assignment contains a touched line.
    No patch for a file (binary / too large / not given) -> every symbol in it counts.
 3. Turn the file path into its import name (`pipeline/preprocess.py` -> `pipeline.preprocess`,
    `pkg/__init__.py` -> `pkg`).
@@ -16,7 +18,8 @@ Approach (static, stdlib only):
    which local names point at a changed module or at a symbol inside it, then look at every
    call: `name(...)`, `alias.name(...)`, `a.b.name(...)`, `Class.method(...)`. If the class
    was imported by name, any `something.method(...)` is also reported (we cannot know the
-   type of `something`, so this is a guess).
+   type of `something`, so this is a guess). A changed constant is not called, so any read of
+   it counts: `NAME`, `alias.NAME`, `a.b.NAME`.
 5. Report one entry per (caller file, symbol) for callers in a *different* module than the
    changed file, with the first call line and the source of the enclosing function.
 
@@ -35,6 +38,14 @@ Known limits (results are "possible" callers, not proof, and some callers are mi
   is not seen until the PR is updated from the base branch.
 - Deleting the last statement of a function when blank lines surround the gap may not mark
   the function as changed.
+- Constants: only plain top-level assignments define changed symbols. Assignments inside
+  `if`, `try` or a function, `NAME += 1`, `CONFIG["key"] = ...` and `SETTINGS.size = 64` do
+  not define one. On the reader side, `NAME += 1` reads the old value. Every read counts,
+  even where the caller has shadowed the name with a local variable.
+- Star imports use a literal list/tuple of strings in `__all__`, or public names when absent.
+  Extra reads can make exports uncertain, except simple module-level length checks before
+  code that could shadow `len`. For uncertain exports we keep earlier imports and consider
+  other changed names possible exports. This may miss an override or suggest an unexported name.
 - A caller file is attributed to the first module whose path matches it; with overlapping
   paths (`pkg/` and `pkg/report.py`) the more specific owner may not be suggested.
 - Imports are tracked per file, not per function: two functions importing different `load`s
@@ -105,7 +116,7 @@ def find_callers(changed_files, modules, repo_root=".", patches=None, max_snippe
 
 # --- what changed -----------------------------------------------------------------
 def _changed_targets(changed_files, modules, root, patches):
-    """{import name: {"path", "module": module name or None, "symbols": {changed symbol}}}"""
+    """Index changed symbols, constants and star-import visibility by import name."""
     targets = {}
     for path in changed_files:
         if not path.endswith(".py"):
@@ -119,6 +130,8 @@ def _changed_targets(changed_files, modules, root, patches):
         if symbols:
             module = _module_of(path, modules)
             targets[_import_name(path)] = {"path": path, "symbols": symbols,
+                                           "constants": symbols & _constant_names(tree),
+                                           "star_exports": _star_exports(tree, symbols),
                                            "module": module["name"] if module else None}
     return targets
 
@@ -166,14 +179,17 @@ def _touched_lines(patch):
 
 
 def _changed_symbols(tree, touched):
-    """Names of top-level functions/classes and `Class.method`s whose lines were touched.
-    touched=None means "unknown": everything counts as changed."""
+    """Names of top-level functions/classes, `Class.method`s and constants whose lines were
+    touched. touched=None means "unknown": everything counts as changed."""
     def hit(lines):
         return touched is None or not touched.isdisjoint(lines)
 
     symbols = set()
     for node in tree.body:
-        if isinstance(node, FUNCTION_NODES) and hit(_span(node)):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            if hit(_span(node)):
+                symbols.update(_assigned_names(node))
+        elif isinstance(node, FUNCTION_NODES) and hit(_span(node)):
             symbols.add(node.name)
         elif isinstance(node, ast.ClassDef):
             methods = [n for n in node.body if isinstance(n, FUNCTION_NODES)]
@@ -183,6 +199,95 @@ def _changed_symbols(tree, touched):
             if hit(outside_methods) or "__init__" in changed:
                 symbols.add(node.name)
     return symbols
+
+
+def _assigned_names(node):
+    """Plain names a top-level `Assign` / `AnnAssign` binds: `X = 1`, `X: int = 1`, `A, B = 1, 2`,
+    `A = B = 1`. A bare annotation (`X: int`) binds nothing. Dunder names (`__all__`) are
+    skipped. Attribute and item targets (`CONFIG["k"] = 1`) are not names."""
+    if isinstance(node, ast.AnnAssign):
+        targets = [node.target] if node.value is not None else []
+    else:
+        targets = list(node.targets)  # a copy: the loop below empties it, and the AST is shared
+    names = []
+    while targets:
+        target = targets.pop()
+        if isinstance(target, ast.Name):
+            names.append(target.id)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            targets.extend(target.elts)
+        elif isinstance(target, ast.Starred):
+            targets.append(target.value)
+    return {n for n in names if not (n.startswith("__") and n.endswith("__"))}
+
+
+def _constant_names(tree):
+    """Every constant a file's top level binds (see `_assigned_names`)."""
+    names = set()
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            names |= _assigned_names(node)
+    return names
+
+
+def _export_length_reads(tree):
+    """Recognize only direct builtin len(__all__) in a simple module prefix.
+
+    Stop at any statement that could bind len or run arbitrary code, including imports.
+    Other uses of __all__ are still checked across the entire tree.
+    """
+    bound = False
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+            continue  # module docstring
+        if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id != "len"):
+            return
+        value = stmt.value
+        if isinstance(value, ast.Constant):
+            continue
+        if isinstance(value, (ast.List, ast.Tuple)) and all(isinstance(e, ast.Constant) for e in value.elts):
+            if stmt.targets[0].id == "__all__":
+                bound = True
+            continue
+        if not (bound and isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                and value.func.id == "len" and not value.keywords and len(value.args) == 1
+                and isinstance(value.args[0], ast.Name) and value.args[0].id == "__all__"):
+            return
+        yield value.args[0]
+
+
+def _star_exports(tree, symbols):
+    """Changed top-level names visible to `import *`, or None for uncertain exports.
+
+    Never evaluate the PR's code. Extra references may mutate the list (e.g. append).
+    """
+    names = {symbol.partition(".")[0] for symbol in symbols}
+    uses = []
+    length_reads = set(_export_length_reads(tree))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.alias) and (node.asname or node.name) == "__all__":
+            return None  # imported from another module
+        if isinstance(node, ast.Name) and node.id == "__all__" and node not in length_reads:
+            uses.append(node)
+    if not uses:
+        return {name for name in names if not name.startswith("_")}
+    if len(uses) != 1:
+        return None
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and uses[0] in stmt.targets:
+            value = stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and stmt.target is uses[0]:
+            if stmt.value is None:  # a bare annotation binds nothing
+                return {name for name in names if not name.startswith("_")}
+            value = stmt.value
+        else:
+            continue
+        if isinstance(value, (ast.List, ast.Tuple)) and all(
+                isinstance(e, ast.Constant) and isinstance(e.value, str) for e in value.elts):
+            return names.intersection(e.value for e in value.elts)
+        return None
+    return None
 
 
 def _span(node):
@@ -220,6 +325,17 @@ def _calls_to_targets(tree, path, targets):
                 for target, symbol in methods.get(callee.attr, []):
                     yield target, symbol, node.lineno
 
+    # A changed constant is read, not called: `MIN_SIZE`, `pp.MIN_SIZE`, `a.b.MIN_SIZE`.
+    # AugAssign reads its target before writing it, although the AST marks it Store.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AugAssign):
+            node = node.target
+        elif not (isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)):
+            continue
+        hit = _resolve(_dotted(node), module_aliases, names, targets)
+        if hit and hit[1] in targets[hit[0]]["constants"]:
+            yield hit[0], hit[1], node.lineno
+
 
 def _imports_of(tree, path, targets):
     """Local names that refer to changed modules or to names inside them.
@@ -246,9 +362,15 @@ def _imports_of(tree, path, targets):
                 if f"{source}.{alias.name}" in targets:  # from a import b (b is the module)
                     module_aliases[local] = f"{source}.{alias.name}"
                 elif source in targets and alias.name == "*":
-                    for symbol in targets[source]["symbols"]:
-                        top = symbol.split(".")[0]
-                        names[top] = (source, top)
+                    exports = targets[source]["star_exports"]
+                    if exports is None:
+                        for symbol in targets[source]["symbols"]:
+                            top = symbol.partition(".")[0]
+                            if top not in module_aliases:
+                                names.setdefault(top, (source, top))
+                    else:
+                        for top in exports:
+                            names[top] = (source, top)
                 elif source in targets:  # from a.b import f [as g]
                     names[local] = (source, alias.name)
     return module_aliases, names
