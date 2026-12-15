@@ -392,10 +392,10 @@ def _calls_to_targets(tree, path, targets):
                     yield from scan_comprehension(comp, *outer)
             elif kind == "class":
                 for cls in nodes:
-                    yield from _uses([cls], targets, aliases, names)  # decorators
+                    yield from _uses([cls], targets, aliases, names, loaded)  # decorators
                     yield from scan_body(cls.body, in_class=True)
             else:
-                yield from _uses(nodes, targets, aliases, names)
+                yield from _uses(nodes, targets, aliases, names, loaded)
 
     def scan_comprehension(comp, outer_aliases, outer_names):
         aliases, names = outer_aliases.copy(), outer_names.copy()
@@ -464,7 +464,7 @@ def _calls_to_targets(tree, path, targets):
         # imports in deferred bodies. Class imports are not globals for methods.
         bodies = ast.Module(body=nested, type_ignores=[])
         _bind_imports(ast.walk(bodies), package, targets, module_aliases, module_names)
-        yield from _uses(ast.walk(bodies), targets, module_aliases, module_names)
+        yield from _uses(ast.walk(bodies), targets, module_aliases, module_names, loaded)
 
 
 def _node_kind(node):
@@ -497,7 +497,7 @@ def _copy_binding(name, source_aliases, source_names, aliases, names):
                    if key.partition(".")[0] == name)
 
 
-def _uses(nodes, targets, module_aliases, names):
+def _uses(nodes, targets, module_aliases, names, loaded):
     if not module_aliases and not names:
         return
     methods = None
@@ -506,7 +506,7 @@ def _uses(nodes, targets, module_aliases, names):
         if isinstance(node, ast.AugAssign) or (
                 isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)):
             read = node.target if isinstance(node, ast.AugAssign) else node
-            hit = _resolve(_dotted(read), module_aliases, names, targets)
+            hit = _resolve(_dotted(read), module_aliases, names, targets, loaded)
             if hit and hit[1] in targets[hit[0]]["constants"]:
                 yield hit[0], hit[1], read.lineno
             continue
@@ -520,7 +520,7 @@ def _uses(nodes, targets, module_aliases, names):
             continue
 
         for callee in callees:
-            hit = _resolve(_dotted(callee), module_aliases, names, targets)
+            hit = _resolve(_dotted(callee), module_aliases, names, targets, loaded)
             if hit:
                 yield hit[0], hit[1], callee.lineno
             elif isinstance(node, ast.Call) and isinstance(callee, ast.Attribute):
@@ -548,19 +548,22 @@ def _bind_imports(nodes, package, targets, module_aliases, names, *, rebind=Fals
                 root = alias.name.partition(".")[0]
                 # Both "import pkg" and "import pkg as pkg" bind the root package.
                 binds_root = alias.asname is None or alias.asname == alias.name
+                local = alias.asname or root
+                bound = root if binds_root else alias.name
                 if rebind:
-                    _hide(alias.asname or root, module_aliases, names, keep_package=binds_root)
+                    _hide(local, module_aliases, names, keep_package=binds_root)
                 for target in targets:
                     direct = alias.name == target or alias.name.startswith(target + ".")
-                    if loaded is not None and direct:
-                        loaded.add(target)
-                    if not binds_root:
-                        if alias.name == target:  # import a.b as x
-                            module_aliases[alias.asname] = target
-                    elif direct or (loaded is not None and target in loaded
-                                    and target.partition(".")[0] == root):
-                        # Plain import pkg.b binds pkg again, including earlier imports of pkg.a.
+                    if loaded is not None:
+                        if direct:
+                            loaded.add(target)
+                        # Keep a visible package even before another scope imports its child.
+                        if target == bound or target.startswith(bound + "."):
+                            module_aliases[local] = bound
+                    elif binds_root and direct:  # approximate imports in compound or deferred bodies
                         module_aliases[target] = target
+                    elif alias.name == target:
+                        module_aliases[local] = target
         elif isinstance(node, ast.ImportFrom):
             source = _absolute_module(node.module, node.level, package)
             if source is None:
@@ -589,7 +592,7 @@ def _bind_imports(nodes, package, targets, module_aliases, names, *, rebind=Fals
                     names[local] = (source, alias.name)
 
 
-def _resolve(dotted, module_aliases, names, targets):
+def _resolve(dotted, module_aliases, names, targets, loaded):
     """Map a callee like `crop`, `pp.crop_regions` or `Cropper.run` to (target, symbol)."""
     if not dotted:
         return None
@@ -603,7 +606,15 @@ def _resolve(dotted, module_aliases, names, targets):
         if prefix is None:
             return None
         target, symbol = module_aliases[prefix], dotted[len(prefix) + 1:]
-    return (target, symbol) if symbol in targets[target]["symbols"] else None
+        # Submodules belong to the shared package, but the name must be visible here.
+        path = f"{target}.{symbol}"
+        parent = path.rpartition(".")[0]
+        while len(parent) > len(target):
+            if parent in loaded:
+                target, symbol = parent, path[len(parent) + 1:]
+                break
+            parent = parent.rpartition(".")[0]
+    return (target, symbol) if target in targets and symbol in targets[target]["symbols"] else None
 
 
 def _dotted(node):

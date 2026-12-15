@@ -344,6 +344,14 @@ def test_star_import_reviewer_requests_follow_read_order(tmp_path, monkeypatch, 
                  4, id="root_alias_loaded"),
     pytest.param("pkg/a.py", "X", "import pkg.b\nclass C:\n    import pkg as pkg\n    result = pkg.a.X",
                  None, id="root_alias_unloaded"),
+    pytest.param("pkg/a.py", "X", "import pkg\nclass C:\n    import pkg.a\n    xs = [pkg.a.X for _ in (0,)]",
+                 4, id="shared_package"),
+    pytest.param("pkg/a.py", "X", "import pkg\npkg = None\nclass C:\n    import pkg.a\n    xs = [pkg.a.X for _ in (0,)]",
+                 None, id="shared_package_hidden"),
+    pytest.param("pkg/a.py", "X", "class C:\n    import pkg.a\n    xs = [pkg.a.X for _ in (0,)]",
+                 None, id="shared_package_absent"),
+    pytest.param("pkg/a.py", "X", "import pkg\nclass C:\n    import pkg.a as a\n    xs = [a.X for _ in (0,)]",
+                 None, id="shared_package_local_alias"),
 ])
 def test_class_reader_requests(tmp_path, monkeypatch, approved, source, symbol, reader, line):
     monkeypatch.setattr("changesignal.main.REPO_ROOT", tmp_path)

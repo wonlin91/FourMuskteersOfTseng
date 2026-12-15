@@ -476,6 +476,28 @@ def test_class_sibling_imports(tmp_path, reader, hit):
         [("reader.py:4", "pkg/a.py", "X")] if hit else [])
 
 
+@pytest.mark.parametrize("outer, inner, read, hit", [
+    ("import pkg", "import pkg.a", "pkg.a.X", True),
+    ("import pkg as p", "import pkg.a", "p.a.X", True),
+    ("import pkg.b", "import pkg.a as a", "pkg.a.X", True),
+    ("import pkg", "from pkg import a", "pkg.a.X", True),
+    ("import pkg", "import pkg.b", "pkg.a.X", False),
+    ("import pkg.b as pkg", "import pkg.a", "pkg.a.X", False),
+    ("import pkg as p", "import pkg.a", "pkg.a.X", False),
+    ("import pkg", "import pkg.a as a", "a.X", False),
+])
+def test_shared_package_in_class_comprehension(tmp_path, outer, inner, read, hit):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg/__init__.py").touch()
+    (tmp_path / "pkg/a.py").write_text("X = 2\n")
+    (tmp_path / "pkg/b.py").touch()
+    (tmp_path / "reader.py").write_text(f"{outer}\nclass C:\n    {inner}\n    xs = [{read} for _ in (0,)]\n")
+    modules = [{"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    found = find_callers(["pkg/a.py"], modules, tmp_path, {"pkg/a.py": edit(1)})
+    hits = [(c["location"], c["changed_file"], c["symbol"]) for c in found]
+    assert hits == ([("reader.py:4", "pkg/a.py", "X")] if hit else [])
+
+
 @pytest.mark.parametrize("before, after, hit", [
     ("import pkg.a", "import pkg", True),
     ("import pkg.a as mod", "import pkg.b", True),
