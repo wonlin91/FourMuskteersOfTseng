@@ -105,12 +105,28 @@ def test_field_limit_applies_before_escaping():
     assert _plain("z" * 197 + "www.example.org", 200).endswith("ww…")
 
 
-def test_card_limit_keeps_owner_table_and_no_live_link():
-    draft = fake_client("risk", "https://example.org " * 30, copies=150)
+def test_card_limit_keeps_owner_table_and_no_live_link(language):
+    notices = {
+        "en": "_The card was too long and has been cut._",
+        "zh-TW": "_影響卡太長，已截斷。_",
+    }
+    risk = "https://example.org [guide](docs/guide.md) ![chart](images/chart.png) @team"
+    draft = fake_client("risk", (risk + " ") * 7, copies=150)
     md = build_card(PR, AFFECTED, client=draft)["markdown"]
+
+    suffix = "\n\n" + notices[language]
+    assert md.endswith(suffix)
+    body = md.removesuffix(suffix)
+    assert len(body) == 60_000
+    assert len(md) < 65_536
+    assert not any(notice in body for notice in notices.values())
+
     check_owner_rows(md)
-    assert "too long and has been cut" in md and len(md) < 65_536
+    assert md.count("@") == 2
+    assert r"https：//example.org \[guide\](docs/guide.md) \!\[chart\](images/chart.png) ＠team" in md
     assert "://" not in md
+    # A pair of backslashes leaves the next bracket free to open a link or image.
+    assert "[" not in md.replace(r"\\", "").replace(r"\[", "")
 
 
 def test_response_metadata_is_plain_even_on_fallback():
