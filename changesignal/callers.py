@@ -371,6 +371,7 @@ def _calls_to_targets(tree, path, targets):
     """Resolve module and class bodies immediately, keeping method bodies separate."""
     package = _package_of(path)
     module_aliases, module_names = {}, {}
+    loaded = set()  # Imported target paths survive rebinding of the local package name.
     nested = []
 
     def scan(statements, aliases, names, *, in_class=False):
@@ -408,25 +409,38 @@ def _calls_to_targets(tree, path, targets):
         aliases, names = module_aliases, module_names
         if in_class:
             aliases, names = aliases.copy(), names.copy()
+        # Only declarations in this class apply here, never those in its methods.
+        declared = set()
         for stmt in statements:
+            if in_class and isinstance(stmt, ast.Global):
+                declared.update(stmt.names)
+                continue
             if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-                _bind_imports([stmt], package, targets, aliases, names, rebind=True)
+                _bind_imports([stmt], package, targets, aliases, names, rebind=True, loaded=loaded)
+                if declared:
+                    for item in stmt.names:
+                        local = item.asname or item.name.partition(".")[0]
+                        if local in declared:
+                            _copy_binding(local, aliases, names, module_aliases, module_names)
                 continue
             yield from scan([stmt], aliases, names, in_class=in_class)
             # Evaluate the RHS and definition defaults before hiding the old name.
             if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.Delete)):
-                for name in _assigned_names(stmt):
-                    _hide(name, aliases, names)
-                    if in_class and isinstance(stmt, ast.Delete):
-                        # Removing a class attribute exposes only the current global.
-                        if name in module_names:
-                            names[name] = module_names[name]
-                        aliases.update((key, target) for key, target in module_aliases.items()
-                                       if key.partition(".")[0] == name)
+                bound = _assigned_names(stmt)
             elif isinstance(stmt, (*FUNCTION_NODES, ast.ClassDef)):
-                _hide(stmt.name, aliases, names)
+                bound = [stmt.name]
             elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
-                _hide(stmt.target.id, aliases, names)
+                bound = [stmt.target.id]
+            else:
+                continue
+            for name in bound:
+                if in_class and isinstance(stmt, ast.Delete) and name not in declared:
+                    # Removing a class attribute exposes only the current global.
+                    _copy_binding(name, module_aliases, module_names, aliases, names)
+                else:
+                    _hide(name, aliases, names)
+                    if name in declared:
+                        _hide(name, module_aliases, module_names)
 
     yield from scan_body(tree.body)
     if nested:
@@ -456,6 +470,15 @@ def _hide(name, aliases, names, *, keep_package=False):
             if keep_package and alias == aliases[alias]:
                 continue
             del aliases[alias]
+
+
+def _copy_binding(name, source_aliases, source_names, aliases, names):
+    """Replace one symbol or package prefix without leaking unrelated class locals."""
+    _hide(name, aliases, names)
+    if name in source_names:
+        names[name] = source_names[name]
+    aliases.update((key, target) for key, target in source_aliases.items()
+                   if key.partition(".")[0] == name)
 
 
 def _uses(nodes, targets, module_aliases, names):
@@ -501,30 +524,39 @@ def _imported_methods(names, targets):
     return methods
 
 
-def _bind_imports(nodes, package, targets, module_aliases, names, *, rebind=False):
+def _bind_imports(nodes, package, targets, module_aliases, names, *, rebind=False, loaded=None):
     """Update local module and symbol bindings for a sequence of imports."""
     for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
+                root = alias.name.partition(".")[0]
                 if rebind:
-                    local = alias.asname or alias.name.partition(".")[0]
-                    _hide(local, module_aliases, names, keep_package=alias.asname is None)
+                    _hide(alias.asname or root, module_aliases, names, keep_package=alias.asname is None)
                 for target in targets:
-                    if alias.asname and alias.name == target:  # import a.b as x
-                        module_aliases[alias.asname] = target
-                    elif not alias.asname and (alias.name == target
-                                               or alias.name.startswith(target + ".")):
-                        module_aliases[target] = target  # import a.b -> used as a.b.f()
+                    direct = alias.name == target or alias.name.startswith(target + ".")
+                    if loaded is not None and direct:
+                        loaded.add(target)
+                    if alias.asname:
+                        if alias.name == target:  # import a.b as x
+                            module_aliases[alias.asname] = target
+                    elif direct or (loaded is not None and target in loaded
+                                    and target.partition(".")[0] == root):
+                        # Plain import pkg.b binds pkg again, including earlier imports of pkg.a.
+                        module_aliases[target] = target
         elif isinstance(node, ast.ImportFrom):
             source = _absolute_module(node.module, node.level, package)
             if source is None:
                 continue
+            if loaded is not None and source in targets:
+                loaded.add(source)
             for alias in node.names:
                 local = alias.asname or alias.name
                 if rebind:
                     _hide(local, module_aliases, names)
                 if f"{source}.{alias.name}" in targets:  # from a import b (b is the module)
                     module_aliases[local] = f"{source}.{alias.name}"
+                    if loaded is not None:
+                        loaded.add(module_aliases[local])
                 elif source in targets and alias.name == "*":
                     exports = targets[source]["star_exports"]
                     if exports is None:

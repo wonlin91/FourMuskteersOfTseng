@@ -476,6 +476,47 @@ def test_class_sibling_imports(tmp_path, reader, hit):
         [("reader.py:4", "pkg/a.py", "X")] if hit else [])
 
 
+@pytest.mark.parametrize("before, after, hit", [
+    ("import pkg.a", "import pkg", True),
+    ("import pkg.a as mod", "import pkg.b", True),
+    ("from pkg import a", "import pkg.b", True),
+    ("from pkg.a import X", "import pkg.b", True),
+    ("import pkg.a", "import pkg.b as pkg", False),
+    ("import pkg.a", "import other as pkg", False),
+    ("import pkg.b", "import pkg", False),
+    ("def later(): import pkg.a", "import pkg.b", False),
+])
+def test_reload_package_paths(tmp_path, before, after, hit):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg/__init__.py").touch()
+    (tmp_path / "pkg/a.py").write_text("X = 2\n")
+    (tmp_path / "pkg/b.py").touch()
+    (tmp_path / "reader.py").write_text(f"{before}\nclass C:\n    pkg = None\n    {after}\n    result = pkg.a.X\n")
+    modules = [{"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    found = find_callers(["pkg/a.py"], modules, tmp_path)
+    hits = [(c["location"], c["changed_file"], c["symbol"]) for c in found]
+    assert hits == ([("reader.py:5", "pkg/a.py", "X")] if hit else [])
+
+
+@pytest.mark.parametrize("reader, line", [
+    ("class C:\n    global x\n    from config import convert as x\nresult = x", 4),
+    ("class C:\n    global cfg\n    import config as cfg\nresult = cfg.convert", 4),
+    ("from config import *\nclass C:\n    global convert\n    del convert\nresult = convert", None),
+    ("from config import *\nclass C:\n    global convert\n    convert = convert + 1\nresult = convert", 4),
+    ("from config import *\nclass C:\n    global convert\n    convert = 0\n    def f(self): return convert", None),
+    ("from config import *\nclass C:\n    class D: global convert\n    convert = 0\nresult = convert", 5),
+    ("from config import *\nclass C:\n    global other\n    other = convert = 0\nresult = convert", 5),
+    ("class C:\n    global x\n    from config import other as x, convert\nresult = convert", None),
+])
+def test_class_global_scope(tmp_path, reader, line):
+    (tmp_path / "config.py").write_text("convert = 2\nother = 0\n")
+    (tmp_path / "reader.py").write_text(reader + "\n")
+    modules = [{"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
+    found = find_callers(["config.py"], modules, tmp_path, {"config.py": edit(1)})
+    hits = [(c["location"], c["changed_file"], c["symbol"]) for c in found]
+    assert hits == ([(f"reader.py:{line}", "config.py", "convert")] if line else [])
+
+
 @pytest.mark.parametrize("prefix, local, expected", [
     ("from config import X", "X = 7\n    del X", True),
     ("from config import X", "X = 7", False),
