@@ -117,6 +117,11 @@ def find_callers(changed_files, modules, repo_root=".", patches=None, max_snippe
 # --- what changed -----------------------------------------------------------------
 def _changed_targets(changed_files, modules, root, patches):
     """Index changed symbols, constants and star-import visibility by import name."""
+    # A repository module or package can shadow even a standard library import.
+    try:
+        local_modules = {entry.partition(".")[0] for entry in os.listdir(root)}
+    except OSError:
+        local_modules = {"math", "__future__"}  # cannot rule out shadowing
     targets = {}
     for path in changed_files:
         if not path.endswith(".py"):
@@ -131,7 +136,7 @@ def _changed_targets(changed_files, modules, root, patches):
             module = _module_of(path, modules)
             targets[_import_name(path)] = {"path": path, "symbols": symbols,
                                            "constants": symbols & _constant_names(tree),
-                                           "star_exports": _star_exports(tree, symbols),
+                                           "star_exports": _star_exports(tree, symbols, local_modules),
                                            "module": module["name"] if module else None}
     return targets
 
@@ -230,41 +235,76 @@ def _constant_names(tree):
     return names
 
 
-def _export_length_reads(tree):
-    """Recognize only direct builtin len(__all__) in a simple module prefix.
+def _static_export_annotation(annotation, bound):
+    """Limit evaluated annotations to known builtins, including list[str]."""
+    match annotation:
+        case ast.Name(id=name):
+            return name in {"list", "tuple", "int"} and name not in bound
+        case ast.Subscript(value=ast.Name(id="list"), slice=ast.Name(id="str")):
+            return "list" not in bound and "str" not in bound
+        case _:
+            return False
 
-    Stop at any statement that could bind len or run arbitrary code, including imports.
-    Other uses of __all__ are still checked across the entire tree.
+
+def _export_length_reads(tree, local_modules=()):
+    """Ignore direct builtin len(__all__) reads in a simple module prefix.
+
+    For the additional import and annotation forms, require the *whole* module to
+    stay simple. A later star import, for example, could replace __all__ silently.
     """
-    bound = False
+    bound = set()
+    require_static_tail = False
+    pending = []
     for stmt in tree.body:
-        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
-            continue  # module docstring
-        if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
-                and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id != "len"):
-            return
+        match stmt:
+            case ast.Expr(value=ast.Constant()):
+                continue  # module docstring
+            case ast.Import(names=[ast.alias(name="math", asname=None)]):
+                if bound or "math" in local_modules:
+                    return
+                require_static_tail = True
+                continue
+            case ast.ImportFrom(module="__future__", level=0,
+                                names=[ast.alias(name="annotations", asname=None)]):
+                if bound or "__future__" in local_modules:
+                    return
+                require_static_tail = True
+                continue
+            case ast.Assign(targets=[ast.Name(id=name)]) | ast.AnnAssign(target=ast.Name(id=name), simple=1):
+                if name == "len":
+                    return
+            case _:
+                return
+        bound.add(name)
+        if isinstance(stmt, ast.AnnAssign):
+            if not _static_export_annotation(stmt.annotation, bound):
+                return
+            require_static_tail = True
         value = stmt.value
         if isinstance(value, ast.Constant):
             continue
         if isinstance(value, (ast.List, ast.Tuple)) and all(isinstance(e, ast.Constant) for e in value.elts):
-            if stmt.targets[0].id == "__all__":
-                bound = True
             continue
-        if not (bound and isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+        if not ("__all__" in bound and name != "__all__"
+                and isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
                 and value.func.id == "len" and not value.keywords and len(value.args) == 1
                 and isinstance(value.args[0], ast.Name) and value.args[0].id == "__all__"):
             return
-        yield value.args[0]
+        if require_static_tail:
+            pending.append(value.args[0])
+        else:
+            yield value.args[0]
+    yield from pending
 
 
-def _star_exports(tree, symbols):
+def _star_exports(tree, symbols, local_modules=()):
     """Changed top-level names visible to `import *`, or None for uncertain exports.
 
     Never evaluate the PR's code. Extra references may mutate the list (e.g. append).
     """
     names = {symbol.partition(".")[0] for symbol in symbols}
     uses = []
-    length_reads = set(_export_length_reads(tree))
+    length_reads = set(_export_length_reads(tree, local_modules))
     for node in ast.walk(tree):
         if isinstance(node, ast.alias) and (node.asname or node.name) == "__all__":
             return None  # imported from another module

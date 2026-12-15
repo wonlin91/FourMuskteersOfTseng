@@ -296,6 +296,55 @@ def test_star_import_overrides_function_with_exported_constant(tmp_path, read):
     assert _convert_hits(tmp_path, config, "convert", "convert") == [("reader.py:3", "config.py", "convert")]
 
 
+@pytest.mark.parametrize("prefix, exports, count", [
+    ("import math\n", "__all__", "COUNT"),
+    ("from __future__ import annotations\n", "__all__", "COUNT"),
+    ("", "__all__: list", "COUNT"),
+    ("", "__all__: list[str]", "COUNT"),
+    ("", "__all__", "COUNT: int"),
+    ("from __future__ import annotations\nimport math\n", "__all__: list[str]", "COUNT: int"),
+])
+def test_star_import_static_length_read(tmp_path, prefix, exports, count):
+    config = f"{prefix}{exports} = ['convert']\n{count} = len(__all__)\nconvert = 64\n"
+    assert _convert_hits(tmp_path, config, "convert", "convert") == [("reader.py:3", "config.py", "convert")]
+
+
+@pytest.mark.parametrize("body", [
+    "__all__ = list(['convert'])\nCOUNT = len(__all__)",
+    "__all__ = ['convert']\nCOUNT = len(__all__)\n__all__.append('convert')",
+    "import math as len\n__all__ = ['convert']\nCOUNT = len(__all__)",
+    "import helpers\n__all__ = ['convert']\nCOUNT = len(__all__)",
+    "import math, helpers\n__all__ = ['convert']\nCOUNT = len(__all__)",
+    "from helpers import *\n__all__ = ['convert']\nCOUNT = len(__all__)",
+    "from __future__ import annotations as len\n__all__ = ['convert']\nCOUNT = len(__all__)",
+    "def len(x): x.clear()\n__all__: list[str] = ['convert']\nCOUNT = len(__all__)",
+    "__all__: list[str] = ['convert']\nalias = __all__\nCOUNT = len(__all__)\nalias.clear()",
+    "__all__ = ['convert']\nCOUNT: int = len(__all__)\n__all__ = []",
+    "__all__: change() = ['convert']\nCOUNT = len(__all__)",
+    "__all__ = ['convert']\nCOUNT: globals()['__all__'].clear() = len(__all__)",
+    "list = [0]\nstr = 0\n__all__: list[str] = ['convert']\nCOUNT = len(__all__)",
+    "import math\n__all__ = ['convert']\nCOUNT = len(__all__)\nfrom helpers import *",
+    "import math\n__all__ = ['convert']\nCOUNT = len(__all__)\nglobals()['__all__'].clear()",
+])
+def test_star_import_uncertain_length_read(tmp_path, body):
+    config = f"{body}\nconvert = 64\n"
+    # Uncertain exports preserve the earlier function. Only a call would report it.
+    assert _convert_hits(tmp_path, config, "convert", "convert") == []
+    assert _convert_hits(tmp_path, config, "convert", "convert()") == [("reader.py:3", "utils.py", "convert")]
+
+
+@pytest.mark.parametrize("prefix, shadow", [
+    ("import math", "math.py"),
+    ("from __future__ import annotations", "__future__/__init__.py"),
+])
+def test_star_import_length_read_with_local_module(tmp_path, prefix, shadow):
+    local = tmp_path / shadow
+    local.parent.mkdir(exist_ok=True)
+    local.write_text("import builtins\nbuiltins.len = lambda x: x.clear()\n")
+    config = f"{prefix}\n__all__ = ['convert']\nCOUNT = len(__all__)\nconvert = 64\n"
+    assert _convert_hits(tmp_path, config, "convert", "convert") == []
+
+
 @pytest.mark.parametrize("operation", [
     "def len(x): x.clear()\nn = len(__all__)",
     "from helpers import len\nn = len(__all__)",
