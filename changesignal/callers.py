@@ -29,7 +29,9 @@ Known limits (results are "possible" callers, not proof, and some callers are mi
   package's __init__, and anything after the name is shadowed or reassigned.
 - Method calls are matched by name only, so `obj.run()` may be a different class's `run`.
 - Import names come from the path relative to the repo root (no `src/` layouts, no
-  sys.path tricks). Deleted functions are not seen (they are not in the new file).
+  sys.path tricks). As a precaution, the star-import length check treats matching
+  modules anywhere in the scanned tree as potential shadows of standard library imports.
+  It cannot see external search paths or import hooks. Deleted functions are not seen.
 - Only Python is analysed: callers in other languages, configs, notebooks or templates
   are not found, and files that fail to parse are skipped.
 - Test files (tests/, test_*.py, *_test.py, conftest.py) are not reported as callers.
@@ -83,12 +85,12 @@ def find_callers(changed_files, modules, repo_root=".", patches=None, max_snippe
          "changed_file": "<the changed file that defines symbol>"}]
     """
     root = Path(repo_root)
-    targets = _changed_targets(changed_files, modules, root, patches or {})
+    targets, paths = _changed_targets(changed_files, modules, root, patches or {})
     if not targets:
         return []
 
     found = []  # (caller path, line, symbol, module, target, source lines, tree)
-    for path in _python_files(root):
+    for path in paths:
         if is_test_file(path):
             continue
         module = _module_of(path, modules)
@@ -116,13 +118,9 @@ def find_callers(changed_files, modules, repo_root=".", patches=None, max_snippe
 
 # --- what changed -----------------------------------------------------------------
 def _changed_targets(changed_files, modules, root, patches):
-    """Index changed symbols, constants and star-import visibility by import name."""
-    # A repository module or package can shadow even a standard library import.
-    try:
-        local_modules = {entry.partition(".")[0] for entry in os.listdir(root)}
-    except OSError:
-        local_modules = {"math", "__future__"}  # cannot rule out shadowing
+    """Index changed symbols by import name and return the paths to scan for readers."""
     targets = {}
+    paths = []
     for path in changed_files:
         if not path.endswith(".py"):
             continue
@@ -133,12 +131,14 @@ def _changed_targets(changed_files, modules, root, patches):
         touched = None if patch is None else _touched_lines(patch)
         symbols = _changed_symbols(tree, touched)
         if symbols:
+            if not targets:  # Walk once, and only when there is a changed symbol.
+                paths, local_modules = _python_files(root)
             module = _module_of(path, modules)
             targets[_import_name(path)] = {"path": path, "symbols": symbols,
                                            "constants": symbols & _constant_names(tree),
                                            "star_exports": _star_exports(tree, symbols, local_modules),
                                            "module": module["name"] if module else None}
-    return targets
+    return targets, paths
 
 
 def _touched_lines(patch):
@@ -473,12 +473,36 @@ def _module_of(path, modules):
 
 
 def _python_files(root):
-    """Repo-relative POSIX paths of all .py files, in a stable order."""
-    for folder, dirs, files in os.walk(root):
+    """Collect reader paths and possible shadows of imports allowed by _export_length_reads."""
+    paths = []
+    imports = {"math", "__future__"}
+    shadows = set()
+
+    def scan_failed(error):
+        shadows.update(imports)  # cannot rule out a local module
+
+    for folder, dirs, files in os.walk(root, onerror=scan_failed):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for name in imports.intersection(dirs):
+            if (Path(folder) / name).is_symlink():
+                shadows.add(name)  # do not follow a link to inspect the package
         for name in sorted(files):
             if name.endswith(".py"):
-                yield (Path(folder) / name).relative_to(root).as_posix()
+                paths.append((Path(folder) / name).relative_to(root).as_posix())
+
+            # Count module and package filenames even outside owned paths. Never
+            # load them. Native extensions can have an ABI tag before the suffix.
+            if name.endswith((".py", ".pyw", ".pyc")):
+                stem = name.rpartition(".")[0]
+            elif name.endswith((".so", ".pyd")):
+                stem = name.partition(".")[0]
+            else:
+                continue
+            if stem == "__init__":
+                stem = Path(folder).name
+            if stem in imports:
+                shadows.add(stem)
+    return paths, shadows
 
 
 def _parse(root, path):

@@ -336,13 +336,40 @@ def test_star_import_uncertain_length_read(tmp_path, body):
 @pytest.mark.parametrize("prefix, shadow", [
     ("import math", "math.py"),
     ("from __future__ import annotations", "__future__/__init__.py"),
+    ("import math", "src/math.py"),
+    ("import math", "other/lib/math/__init__.py"),
+    ("from __future__ import annotations", "src/__future__.py"),
+    ("from __future__ import annotations", "lib/src/__future__/__init__.py"),
+    ("import math", "src/math.pyw"),
+    ("import math", "lib/math.pyc"),
+    ("import math", "src/math.cpython-311-x86_64-linux-gnu.so"),
+    ("import math", "src/math/__init__.pyd"),
 ])
 def test_star_import_length_read_with_local_module(tmp_path, prefix, shadow):
     local = tmp_path / shadow
-    local.parent.mkdir(exist_ok=True)
-    local.write_text("import builtins\nbuiltins.len = lambda x: x.clear()\n")
+    local.parent.mkdir(parents=True, exist_ok=True)
+    # A local import could replace config.len before the count. Never run the sample.
+    local.write_text("import config\nconfig.len = lambda x: x.clear()\nannotations = None\n")
     config = f"{prefix}\n__all__ = ['convert']\nCOUNT = len(__all__)\nconvert = 64\n"
     assert _convert_hits(tmp_path, config, "convert", "convert") == []
+    assert _convert_hits(tmp_path, config, "convert", "convert()") == [("reader.py:3", "utils.py", "convert")]
+
+
+@pytest.mark.parametrize("prefix, unrelated", [
+    ("import math", "math.md"),
+    ("import math", "math/README.md"),
+    ("import math", "math.notes.py"),
+    ("import math", "src/math.py.bak"),
+    ("import math", "math.pyi"),
+    ("import math", "src/__future__.py"),
+    ("from __future__ import annotations", "__future__.rst"),
+])
+def test_star_import_length_read_without_shadow(tmp_path, prefix, unrelated):
+    path = tmp_path / unrelated
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    config = f"{prefix}\n__all__ = ['convert']\nCOUNT = len(__all__)\nconvert = 64\n"
+    assert _convert_hits(tmp_path, config, "convert", "convert") == [("reader.py:3", "config.py", "convert")]
 
 
 @pytest.mark.parametrize("operation", [
