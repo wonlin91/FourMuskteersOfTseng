@@ -119,3 +119,25 @@ def test_response_metadata_is_plain_even_on_fallback():
         md = build_card(PR, AFFECTED, client=client)["markdown"]
         check_owner_rows(md)
         assert "@team" not in md and "://" not in md and "\n|a|b|" not in md
+
+
+@pytest.mark.parametrize("field", [
+    "what_changed", "module", "risk", "evidence", "question", "model", "stop",
+])
+@pytest.mark.parametrize("prefix", ["", "Update ", "更新 "])
+def test_dunder_filename_stays_literal(language, field, prefix):
+    # Check the whole filename: escaping only the first underscore leaves
+    # the inner pair free to produce emphasis in Markdown.
+    text = prefix + "__init__.py and crop_regions"
+    client = fake_client(**{field: text}) if field in ("model", "stop") else fake_client(field, text)
+    md = build_card(PR, AFFECTED, client=client)["markdown"]
+    check_owner_rows(md)
+    assert prefix + r"\_\_init\_\_.py and crop_regions" in md
+
+
+def test_underscore_runs_respect_backslashes_word_boundaries_and_truncation():
+    assert _plain(r"src\__init__.py") == r"src\\\_\_init\_\_.py"
+    assert _plain(r"src\\__init__.py") == r"src\\\\\_\_init\_\_.py"
+    assert _plain("crop_regions a__b test_file.py") == "crop_regions a__b test_file.py"
+    assert _plain("_name_ and __all__") == r"\_name\_ and \_\_all\_\_"
+    assert _plain("x" * 78 + "__init__.py", 80) == "x" * 78 + r"\_…"

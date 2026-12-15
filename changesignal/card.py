@@ -218,6 +218,10 @@ def _plain(text, limit=MAX_FIELD_CHARS):
     if len(text) > limit:
         text = text[:limit - 1] + "…"
     text = text.translate(_AI_ESCAPES)
+    # Markdown can interpret a whole run at either edge as emphasis (__init__.py).
+    # Escape every delimiter after doubling input backslashes. Leave intraword
+    # runs such as crop_regions and a__b untouched.
+    text = re.sub(r"(?<!\w)_+|(?<!_)_+(?!\w)", lambda m: r"\_" * len(m[0]), text)
 
     # Escaping link brackets alone leaves GFM bare URLs and GitHub references active.
     # Use visible full-width separators for those, as for mentions and email above.
@@ -228,7 +232,7 @@ def _plain(text, limit=MAX_FIELD_CHARS):
     text = re.sub(r"(?i)\b[0-9a-f]{7,40}\b", r"`\g<0>`", text)
 
     # Block markers on the summary line, including both ordered-list delimiters.
-    if text.startswith(("#", "-", "+", "=", "_")):
+    if text.startswith(("#", "-", "+", "=")):
         text = "\\" + text
     return re.sub(r"^([0-9]{1,9})([.)])(?= |$)", r"\1\\\2", text)
 
