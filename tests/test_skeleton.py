@@ -306,3 +306,23 @@ def test_reviews_are_read_after_the_slow_card_step():
 
     reconcile(Ordered(), pr(), ["app/card.py"], "pull_request_target", MODULES)
     assert order == ["card", "reviews"]
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_ai_links_cannot_add_reviewers_or_change_owner_gate(monkeypatch, approved):
+    from changesignal import card, main
+
+    monkeypatch.setattr(main, "find_callers", lambda *args: [
+        {"module": "practice", "owner": "Carol", "kind": "possible_caller",
+         "location": "practice/x.py:3"}])
+    draft = {"what_changed": "@outsider [go](https://example.org)", "reason_given": True,
+             "impacts": [], "questions_for_owner": [], "_model": "fake"}
+    monkeypatch.setattr(card, "ai_draft", lambda *args: (draft, None))
+    api = FakeAPI([review("Bob", "APPROVED")] if approved else [])
+    result = reconcile(api, pr(), ["app/card.py"], "pull_request", MODULES)
+    assert api.requested == ([["Carol"]] if approved else [["Bob", "Carol"]])
+    assert result["missing"] == ([] if approved else ["Bob"])
+    assert result["state"] == api.statuses[-1][1] == ("success" if approved else "pending")
+    md = api.cards[0]
+    assert "| card | @Bob |" in md and "| practice | @Carol |" in md
+    assert "@outsider" not in md and "https://" not in md
