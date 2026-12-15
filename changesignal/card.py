@@ -251,7 +251,7 @@ def _plain(text, limit=MAX_FIELD_CHARS):
 
 
 def _cell(text):
-    return str(text).replace("|", "\\|").replace("\n", " ")
+    return str(text).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
 def _file_cell(files, limit, *, compact=False):

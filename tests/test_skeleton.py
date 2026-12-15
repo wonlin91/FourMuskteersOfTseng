@@ -119,6 +119,44 @@ def test_latest_decisive_review_wins():
 
 
 # --- reconcile ----------------------------------------------------------------
+def configure_card(monkeypatch, lang, with_ai):
+    from changesignal import card
+
+    monkeypatch.setenv("CHANGESIGNAL_LANG", lang)
+    if with_ai:
+        draft = {"what_changed": "@outsider", "reason_given": True, "impacts": [],
+                 "questions_for_owner": [], "_model": "fake"}
+        monkeypatch.setattr(card, "ai_draft", lambda *args: (draft, None))
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-TW"])
+@pytest.mark.parametrize("with_ai", [False, True])
+def test_carriage_return_in_retained_path_keeps_table_and_notice(monkeypatch, lang, with_ai):
+    from changesignal import card
+
+    configure_card(monkeypatch, lang, with_ai)
+    # A CR would start an HTML comment whose closing path is omitted.
+    first = ["d00/a\r<!--", "d00/b\r-->\r" + ("p" * 99 + "/") * 12 + "q"]
+    second = [f"d01/{i:02}/" + ("s" * 99 + "/") * 39 + "x" for i in range(15)]
+    modules = parse_modules("""
+modules:
+  - {name: first, owner: demo-first, paths: [d00/]}
+  - {name: second, owner: demo-next, paths: [d01/]}
+""")
+    api = FakeAPI()
+    paths = first + second
+    result = reconcile(api, pr(changed_files=len(paths)), paths, "pull_request_target", modules)
+    assert [row["files"] for row in result["affected"]] == [first, second]
+    assert result["state"] == "pending" and result["missing"] == ["demo-first", "demo-next"]
+    assert api.requested == [result["missing"]]
+    md = api.cards[0]
+    how, cut = card.LABELS[lang]["owned_path"], card.LABELS[lang]["cut"]
+    assert "\r" not in md and "@outsider" not in md and ("</sub>" in md) == with_ai
+    assert (f"| first | @demo-first | {how} | `d00/a <!--`, … (+1) |\n"
+            f"| second | @demo-next | {how} | … (+15) |") in md
+    assert md.endswith("\n\n" + cut) and md.count(cut) == 1
+
+
 @pytest.mark.parametrize("lang", ["en", "zh-TW"])
 @pytest.mark.parametrize("with_ai", [False, True])
 @pytest.mark.parametrize("split", [False, True], ids=["one-large-row", "combined-overflow"])
@@ -126,11 +164,7 @@ def test_large_file_list_keeps_later_owner_and_gate(monkeypatch, lang, with_ai, 
     from changesignal import card
     from changesignal.github_api import MAX_PR_FILES, card_marker
 
-    monkeypatch.setenv("CHANGESIGNAL_LANG", lang)
-    if with_ai:
-        draft = {"what_changed": "@outsider", "reason_given": True, "impacts": [],
-                 "questions_for_owner": [], "_model": "fake"}
-        monkeypatch.setattr(card, "ai_draft", lambda *args: (draft, None))
+    configure_card(monkeypatch, lang, with_ai)
     files = [f"catalog/en/products/snapshot_{i:04}.json" for i in range(750 if split else 1500)]
     archive = []
     owners = ["demo-first", "demo-next"]
@@ -184,7 +218,13 @@ modules:
 """)
     # Simulate a checkout without relying on OS support for long filesystem paths.
     sources = {"lib.py": "def load(): pass", "z.py": "from lib import load\nload()"}
-    monkeypatch.setattr(callers, "_python_files", lambda root: sources)
+
+    def walk(root, **kwargs):
+        for path in sources:
+            file = root / path
+            yield file.parent, [], [file.name]
+
+    monkeypatch.setattr(callers.os, "walk", walk)
     monkeypatch.setattr(callers, "_parse", lambda root, path: (sources[path], ast.parse(sources[path])))
     for i in range(23):
         sources[f"mid/{i}.py"] = sources["z.py"]
