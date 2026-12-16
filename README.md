@@ -18,7 +18,7 @@ A GitHub Action for small module-based teams. When a pull request changes code o
 3. **Owner:** review and approve the PR. The status turns *success*.
 4. Pushing a new commit sets the status back to *pending* until the owner approves again.
 
-PRs from forks are not supported (GitHub gives them a read-only token).
+Both ChangeSignal jobs skip PRs from forks. Use a branch in the same repository.
 
 ### Set it up in your own repository (for reviewers and TAs)
 
@@ -46,23 +46,30 @@ You need **two GitHub accounts**: an *author* who changes code and an *owner* wh
    ```
 
    Add one small file under each folder (for example `backend/app.py` and `frontend/app.py`) so there is something to change. A malformed map makes the status fail with a short message that names the module and the field.
-4. **Commit and push directly to `main`.** The workflows run from the default branch (`pull_request_target`), so a PR that only adds them does not trigger them.
-5. **(Optional) Turn on the AI summary.** In *Settings → Environments*, create an environment named `LLM_API_KEY` (the workflow references it by that name), set *Deployment branches* to the default branch only (`main`), and add an environment **secret** (not a variable) named `LLM_API_KEY` containing an Anthropic API key. Limiting it to `main` means only the workflow from your default branch can read the key. Never put a key in the repository, a PR or the README. Without a key the card is still posted: it says that the AI summary is unavailable and lists the affected modules from the rules, which is complete. Optional repository variable `CHANGESIGNAL_LANG` = `zh-TW` writes the card in Traditional Chinese.
-6. **Author:** create a branch in the same repository (forks are not supported), change `frontend/app.py` (the other account's module) and open a PR to `main`.
-7. **Within about a minute** you should see: an *impact card* comment from `github-actions[bot]`, the owner requested as reviewer, and the status `changesignal/owner-ack` *pending* ("Waiting for sign-off: @account-b").
-8. **Owner:** open the PR, choose *Review changes → Approve*. The `ChangeSignal review` run finishes and the status turns *success*. **Acceptance check:** on the PR's *Commits* tab, the same commit that was *pending* in step 7 now shows `changesignal/owner-ack` as *success*. If it does, the installation works. Pushing another commit sets it back to *pending* until the owner approves that commit.
-9. **(Optional)** Only after step 8 has worked once: in branch protection (or a ruleset) for `main`, require the status check `changesignal/owner-ack`, so a pending status blocks the merge button. If you require it before the workflows are on `main`, no run ever reports the status and every PR is blocked.
+4. **Put all the files from step 2 on the default branch (`main`)** before opening the test PR. Follow your repository's merge rules. Check that Actions is enabled.
+
+   **Check the event policy.** GitHub [blocks `pull_request_target` by default](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target) in public repositories without an applicable event policy. This default excludes private and internal repositories. An existing policy can still restrict events. The block can affect even a same-repository PR.
+
+   - The `ChangeSignal` workflow runs trusted code from `main` with `contents: read`, `pull-requests: write`, `statuses: write` and an optional secret. It posts the card and status and requests reviewers. Use only trusted collaborators. Keep the fork check and treat `pr-head/` as data only. Never install dependencies from it or run its code in this job.
+   - **Repository admin:** check [Settings → Actions → Policies](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution). If the event is already allowed, leave the policy alone. If only the default blocks it and you accept the risk, create a named **Active** policy targeting only `.github/workflows/changesignal.yml`. Under **Restrict events**, allow `pull_request_target` and save. **Evaluate** only reports what would be blocked. Leave the default token permissions alone. If a custom policy blocks the event, stop and have its owner review it. A repository rule cannot override an organization or enterprise restriction.
+   - Keep `pull_request_review` allowed for `.github/workflows/changesignal-review.yml`. That workflow comes from the PR merge commit, checks out ChangeSignal from the base commit and uses no AI key. Review any edits to it carefully.
+5. **(Optional) Turn on the AI summary.** In *Settings → Environments*, create an environment named `LLM_API_KEY` (the workflow references it by that name), set *Deployment branches* to the default branch only (`main`), and add an environment **secret** (not a variable) named `LLM_API_KEY` containing an Anthropic API key. Review all workflows that can use this environment on `main`. Never put a key in the repository, a PR or the README. Without a key you still get a rule-based card with an AI summary unavailable notice. Optional repository variable `CHANGESIGNAL_LANG` = `zh-TW` writes the card in Traditional Chinese.
+6. **Author (account-a):** create a branch in the same repository, change `frontend/app.py` (the other account's module) and open a PR to `main`.
+7. Wait for **ChangeSignal** in *Actions* to finish. On the PR, check for an *impact card* comment from `github-actions[bot]`, the owner requested as reviewer, and the status `changesignal/owner-ack` *pending* (`Waiting for sign-off: @account-b` in this example).
+8. **Owner (account-b):** review the current commit and submit an *Approve* review. The `ChangeSignal review` run finishes and the status turns *success*. On the PR's *Commits* tab, verify that `changesignal/owner-ack` changed from *pending* to *success* on the **same commit** as in step 7. **Author (account-a):** push another change to the same file. Check that the new commit goes back to *pending* and needs a fresh approval.
+9. **(Optional)** After step 8 works, you can require the `changesignal/owner-ack` status in branch protection or a ruleset for `main`. Requiring a missing status can block merges.
 
 **If something does not work**
 
 | Symptom | Likely cause |
 |---|---|
-| No card, no status | The two workflow files are not on `main` yet, or Actions is disabled for the repository |
-| Status stays *pending* after approval | `changesignal-review.yml` is missing, or the approval was on an older commit |
+| Event not allowed, no card | Check *Settings → Actions → Policy insights* for an active block on `pull_request_target` (step 4). After a fix, edit the PR description to trigger a new run. An approval alone does not write the card |
+| No card or status | Check *Actions* for **ChangeSignal**. If absent, check Actions is enabled and the workflow is on `main`. If waiting or rejected, check the `LLM_API_KEY` environment allows `main` even without a secret. If failed, inspect the first failed step and its permissions |
+| Status stays *pending* after approval | Check the required owner approved the current commit and **ChangeSignal review** ran successfully. Check its workflow file and `pull_request_review` policy. If the event was blocked, fix the policy first. Have the owner submit a new review on the current commit to test **ChangeSignal review**. A *Comment* review triggers it without replacing a valid approval. Editing the PR description only tests the main workflow, which can also pick up that approval |
 | Status says "Cannot request @name (collaborator?)" | That owner is not a collaborator, or the username in `modules.yml` has a typo |
 | Status says "Invalid .changesignal/modules.yml: ..." | Read the message; it names the module and the field to fix |
 | Nothing happens for a PR from a fork | Fork PRs are skipped on purpose |
-| Card says "AI summary unavailable" | No `LLM_API_KEY` secret (expected), the key was saved as a variable instead of a secret, the environment is not allowed on `main`, or the API call failed; the owner list is still correct |
+| Card says "AI summary unavailable" | No `LLM_API_KEY` secret (expected), the key was saved as a variable instead of a secret, or the API call failed. Owner detection still uses the rules |
 
 ### Develop
 
