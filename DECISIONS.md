@@ -313,3 +313,13 @@
 We changed how we worked before updating our rules in [#60](https://github.com/wonlin91/FourMuskteersOfTseng/pull/60) and left gaps in the review record. The old R8 may have gone too far by requiring a person to perform every visible action. Clicking *Submit* by hand says little about the quality of a review. R6 rightly kept people accountable but gave little guidance on verifying and recording an independent agent's technical findings.
 
 For example, a non-author teammate could rerun the agent's test on the current head, confirm that an earlier commit's approval leaves `owner-ack` pending, and personally record the result and their decision to approve on the PR, explaining why. Only then, with that teammate's explicit authorisation, could an agent submit the approval for that SHA. Merging would require separate authorisation.
+
+## 2026-12-16 — Proposed CP3 steward handoff from wonlin91 to FatFang
+
+**Status** — wonlin91 agreed to hand over before the previously proposed date of 18 December 2026. FatFang's personal acceptance and the effective time in Taipei (UTC+8) are pending. wonlin91 remains the steward until FatFang confirms acceptance and both confirm the effective time. This proposal records no time in office for FatFang.
+
+**Reason** — The proposed transfer gives FatFang a second turn. Keeping a single steward until the change takes effect makes it clear who handles reviews and merges.
+
+**Items to carry over** — At the proposal baseline `be384a5`, the project's main CI passed 1,305 tests and GitHub listed no open PRs or issues. Recheck the queue and checks at the actual transfer. The two-person README installation check remains a separate activity.
+
+**Record when confirmed** — Add the agreed date, time, scope and handoff evidence. Record the incoming steward's actual work when it occurs. Under R6 and R8, the responsible people retain their review and merge decisions. Authorization to open this proposal is separate from any later authorization to approve or merge it.
