@@ -295,3 +295,15 @@
 **Proposed PR audit:** Check past PRs against the guideline version in force at the time. Look for the AI disclosure (R1), the behaviour a human reviewer checked (R6) and what was fixed after review. Under the revised R5, AI-generated code needs independent AI review before teammate review. Only if independent AI review is impossible may the PR instead explain why and obtain approvals from two teammates other than the author.
 
 **Proposed comparison:** Compare reviews with and without ChangeSignal to see whether someone outside the team can identify the affected module and explain the risk. This needs human evidence before we can report an outcome.
+
+## R6 and R8 on merge into main
+
+**What** — Under [R6](AI_USAGE_GUIDELINES.md#3-how-we-check-ai-output-before-it-reaches-main), an independent AI may check a specific behaviour or failure case. The PR identifies the checker, method and actual result for the current head SHA. Only teammates other than the author make final review decisions. Each deciding teammate, including both approvers under the R5 fallback, must verify the result and record their own decision and reasons on the PR. R5 still comes first wherever applicable, with the same fallback.
+
+**Scope** — R8 allows an agent to submit a non-author teammate's recorded R6 decision to approve, merge or carry out a steward handoff only after the responsible person decides and explicitly authorises that action. Verify the account, target and version before acting, then check and record the action and outcome against the authorisation. AI must never draft, make or submit a personal declaration or tick a personal checkbox for anyone. This includes verification and conflict-of-interest statements in PR descriptions and comments.
+
+**Authority** — Owners retain their sign-offs and the code steward retains the final say in merge disputes over AI-generated code. Whoever prompted the disputed code cannot make the final ruling, even as steward and even after another teammate completes R6. All protections, including `changesignal/owner-ack`, still apply.
+
+**Why** — A GitHub account alone cannot show who checked the change, who made the decision or what the agent actually did. Keeping those facts separate makes the review auditable without publishing private conversations or credentials.
+
+**Effective date** — Only after this revision merges into `main`. The previous rules govern this PR through merge. Earlier actions, including automated handoffs and any departures from the rules, remain subject to the version in force at the time.
