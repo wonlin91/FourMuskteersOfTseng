@@ -47,12 +47,16 @@ python evals/run_prompt_tests.py --only 06-prompt-injection   # real run, needs 
 - Work on a branch; never push to `main` (protected: one approval and `changesignal/owner-ack` required).
 - Fill in the PR template's "AI assistance" section and tick only true boxes (R1). AI-written commits carry a `Co-Authored-By:` line (R2).
 - AI-generated code gets an independent AI review (a different tool, or a new session that sees only the diff and the issue) before a teammate reviews it; if none is possible, say why in the PR and get two human approvals (R5).
+- Once the R6/R8 revision merges into `main`, an independent AI may check a specific behaviour or failure case for R6. Record the checker, method and actual result for the current head SHA on the PR. Only teammates other than the author make final review decisions. Each deciding teammate, including both approvers under the R5 fallback, must verify the result and record their own decision and reasons on the PR. Keep R5 separate and first where it applies.
+- The code steward has the final say in merge disputes over AI-generated code. Whoever prompted the disputed code cannot make the final ruling, even as steward and even after another teammate completes R6.
 - Any change under `changesignal/prompts/` includes before/after prompt-suite results in the PR (R4).
 - A change to how ChangeSignal is installed, configured or run updates the README in the same PR (R7).
 
 ## What not to do
 
-- Do not open or close PRs or issues, request reviews, invite collaborators or merge on a person's behalf (R8). Prepare the branch and the text; the person does the visible action.
+- Through the R6/R8 merge, people perform all visible actions and approving teammates name a behaviour or failure case they checked. After that, follow [R8](AI_USAGE_GUIDELINES.md#3-how-we-check-ai-output-before-it-reaches-main) for delegated GitHub actions, including submitting a non-author teammate's recorded R6 decision to approve, merging and carrying out handoffs. Before each action check the account, target, action and version against explicit, recorded authorisation. Stop on any mismatch. Verify and record what happened and who authorised and performed it. Keep credentials and conversations private.
+- AI must never draft, make or submit a personal declaration or tick a personal checkbox for anyone. This includes verification and conflict-of-interest statements in PR descriptions and comments.
+- Never decide an approval, merge or handoff, claim human verification or bypass required owners, protections or `changesignal/owner-ack`.
 - Never put API keys in code, prompts, PRs, commits, chat or repository variables. The key lives only in the `LLM_API_KEY` environment (limited to `main`) or a git-ignored local `.env` (R9).
 - Do not change ownership in `.changesignal/modules.yml` without the affected owner's approval.
 - Do not weaken a fail-closed check to make a test pass, and do not let AI output decide merge.
