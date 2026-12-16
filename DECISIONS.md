@@ -314,12 +314,12 @@ We changed how we worked before updating our rules in [#60](https://github.com/w
 
 For example, a non-author teammate could rerun the agent's test on the current head, confirm that an earlier commit's approval leaves `owner-ack` pending, and personally record the result and their decision to approve on the PR, explaining why. Only then, with that teammate's explicit authorisation, could an agent submit the approval for that SHA. Merging would require separate authorisation.
 
-## 2026-12-16 — Proposed CP3 steward handoff from wonlin91 to FatFang
+## 2026-12-16 — CP3 steward handoff from wonlin91 to FatFang
 
-**Status** — wonlin91 agreed to hand over before the previously proposed date of 18 December 2026. FatFang's personal acceptance and the effective time in Taipei (UTC+8) are pending. wonlin91 remains the steward until FatFang confirms acceptance and both confirm the effective time. This proposal records no time in office for FatFang.
+**What** — FatFang began the second code steward turn at 17:20:42 Taipei time (UTC+8) on 16 December 2026. wonlin91 agreed to transfer the role immediately and FatFang agreed to take it immediately. The time is when the team coordinator received the later confirmation, completing the record of both decisions. The repository entry was prepared after the transfer.
 
-**Reason** — The proposed transfer gives FatFang a second turn. Keeping a single steward until the change takes effect makes it clear who handles reviews and merges.
+**Led by** — wonlin91 (outgoing), with FatFang taking over. Their decision moved the handoff forward from the tentative 18 December date recorded above.
 
-**Items to carry over** — At the proposal baseline `be384a5`, the project's main CI passed 1,305 tests and GitHub listed no open PRs or issues. Recheck the queue and checks at the actual transfer. The two-person README installation check remains a separate activity.
+**Queue at handoff** — Main was `be384a5`, with 1,305 tests passing in the [main CI run](https://github.com/wonlin91/FourMuskteersOfTseng/actions/runs/49755476645). [#62](https://github.com/wonlin91/FourMuskteersOfTseng/pull/62), the handoff record, was the only open PR. Its draft had passed pytest and reconcile, and the DECISIONS.md owner check awaited LiLOUIS0803. No issues were open in the baseline check. The two-person README installation check remains a separate activity.
 
-**Record when confirmed** — Add the agreed date, time, scope and handoff evidence. Record the incoming steward's actual work when it occurs. Under R6 and R8, the responsible people retain their review and merge decisions. Authorization to open this proposal is separate from any later authorization to approve or merge it.
+**Scope** — The transfer changes who holds the steward role. R6 still requires teammates to make their own review decisions, and R8 requires separate, explicit authorization for any delegated approval or merge. Record FatFang's work during the turn as it occurs.
