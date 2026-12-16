@@ -313,3 +313,13 @@
 We changed how we worked before updating our rules in [#60](https://github.com/wonlin91/FourMuskteersOfTseng/pull/60) and left gaps in the review record. The old R8 may have gone too far by requiring a person to perform every visible action. Clicking *Submit* by hand says little about the quality of a review. R6 rightly kept people accountable but gave little guidance on verifying and recording an independent agent's technical findings.
 
 For example, a non-author teammate could rerun the agent's test on the current head, confirm that an earlier commit's approval leaves `owner-ack` pending, and personally record the result and their decision to approve on the PR, explaining why. Only then, with that teammate's explicit authorisation, could an agent submit the approval for that SHA. Merging would require separate authorisation.
+
+## 2026-12-16 — CP3 steward handoff from wonlin91 to FatFang
+
+**What** — FatFang began the second code steward turn at 17:20:42 Taipei time (UTC+8) on 16 December 2026. wonlin91 agreed to transfer the role immediately and FatFang agreed to take it immediately. The time is when the team coordinator received the later confirmation, completing the record of both decisions. The repository entry was prepared after the transfer.
+
+**Led by** — wonlin91 (outgoing), with FatFang taking over. Their decision moved the handoff forward from the tentative 18 December date recorded above.
+
+**Queue at handoff** — Main was `be384a5`, with 1,305 tests passing in the [main CI run](https://github.com/wonlin91/FourMuskteersOfTseng/actions/runs/49755476645). [#62](https://github.com/wonlin91/FourMuskteersOfTseng/pull/62), the handoff record, was the only open PR. Its draft had passed pytest and reconcile, and the DECISIONS.md owner check awaited LiLOUIS0803. No issues were open in the baseline check. The two-person README installation check remains a separate activity.
+
+**Scope** — The transfer changes who holds the steward role. R6 still requires teammates to make their own review decisions, and R8 requires separate, explicit authorization for any delegated approval or merge. Record FatFang's work during the turn as it occurs.
