@@ -506,6 +506,256 @@ def test_star_import_reviewer_requests_follow_read_order(tmp_path, monkeypatch, 
     pytest.param("config.py", "convert", "from config import convert\nd = {}\n"
                  "d[(lambda: convert)()] = convert = 0", 3, id="immediate_lambda_chain_read"),
     pytest.param("config.py", "convert", "from config import convert\n"
+                 "convert = (lambda x, *, y: y)(*((convert := 0) for _ in (0,)), y=convert)",
+                 2, id="immediate_lambda_unpack_keyword_read"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "result = (lambda x, *, y: x)(*(convert for _ in (0,)), y=(convert := 0))",
+                 None, id="immediate_lambda_unpack_keyword_write"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "result = (lambda x, *, y: x)(*(0 for _ in (\n    convert,)), y=(convert := 0))",
+                 3, id="immediate_lambda_unpack_iter_first"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "convert = (lambda a, x, *, y: y)(1, *((convert := 0) for _ in (0,)), y=convert)",
+                 None, id="immediate_lambda_unpack_multi_read"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "result = (lambda a, x, *, y: x)(1, *(convert for _ in (0,)), y=(convert := 0))",
+                 2, id="immediate_lambda_unpack_multi_write"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nbox = {}\nread = box[(lambda: 0)()] = lambda: 0\nresult = read()",
+                 None, id="immediate_lambda_unpack_chain"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nclass Spare: read = 0; unused = read\n"
+                 "result = read()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_liveness_class_local"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = 0\nresult: int = read()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_liveness_ann_result"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nclass Spare: read = 0; unused = read\n"
+                 "(lambda x: x)(convert := 0)\nresult: int = read()",
+                 None, id="immediate_lambda_liveness_reverse"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nclass Spare: read = 0; unused = read\n"
+                 "read = lambda: 0\nresult = read()",
+                 None, id="immediate_lambda_liveness_module_shadow"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nclass Spare:\n"
+                 "    global read\n    read = lambda: 0\nresult: int = read()",
+                 None, id="immediate_lambda_liveness_global_shadow"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nsaved = read\nread = lambda: 0\nresult = saved()",
+                 2, id="immediate_lambda_liveness_escaped"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nbox = {}\nconvert = box[read()] = 0",
+                 None, id="immediate_lambda_target_store"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nbox = {}\nbox[read()] = convert = 0",
+                 2, id="immediate_lambda_target_first"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nbox = {}\nconvert = box[read()] = convert + 1",
+                 4, id="immediate_lambda_target_rhs"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nbox = {}\nread = box[read()] = lambda: 0",
+                 None, id="immediate_lambda_shadow_store"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nbox = {}\nbox[read()] = read = lambda: 0",
+                 2, id="immediate_lambda_shadow_first"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nbox = {}\nif __debug__: read = box[read()] = lambda: 0\nconvert = 0",
+                 None, id="immediate_lambda_shadow_guard_store"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nbox = {}\nif __debug__: box[read()] = read = lambda: 0\nconvert = 0",
+                 2, id="immediate_lambda_shadow_guard_first"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\n"
+                 "convert = (lambda *xs: xs)(*(read() for i in (0,) if i == 0 if (read := lambda: 0)))",
+                 None, id="immediate_lambda_path_filter"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\n"
+                 "convert = (lambda x: x)(__debug__ and (read := lambda: 0) and read())",
+                 None, id="immediate_lambda_path_tail"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\n"
+                 "convert = (lambda *xs: xs)(*(i for i in (0,) if i == 0 if read() if (read := lambda: 0)))",
+                 2, id="immediate_lambda_path_filter_prior"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\n"
+                 "convert = (lambda x: x)(__debug__ and read() and (read := lambda: 0))",
+                 2, id="immediate_lambda_path_tail_prior"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\n"
+                 "result = (lambda *xs: xs)(*(read() for i in (0,) if i == 0 if (read := lambda: 0)))\nread()\nconvert = 0",
+                 2, id="immediate_lambda_path_filter_outer"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\n"
+                 "result = (lambda x: x)(__debug__ and (read := lambda: 0) and read())\nread()\nconvert = 0",
+                 2, id="immediate_lambda_path_tail_outer"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\n"
+                 "(read := read)\nread()\nconvert = 0",
+                 2, id="immediate_lambda_path_self"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nread()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_callsite_bare"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = 0\nread()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_callsite_padding"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nresult = (lambda x: x)(*(read() for _ in (0,)))\n"
+                 "(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_callsite_consumed"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\n(lambda x: x)(convert := 0)\nread()",
+                 None, id="immediate_lambda_callsite_before"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nread = lambda: 0\nread()\n(lambda x: x)(convert := 0)",
+                 None, id="immediate_lambda_callsite_rebind"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nresult = (lambda *xs: xs)(*(read() for _ in ()))\n"
+                 "(lambda x: x)(convert := 0)",
+                 None, id="immediate_lambda_callsite_empty"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\n(lambda read: read())(lambda: 0)\n(lambda x: x)(convert := 0)",
+                 None, id="immediate_lambda_callsite_parameter"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nresult = (lambda x: x)(*(read() for read in (lambda: 0,)))\n"
+                 "(lambda x: x)(convert := 0)",
+                 None, id="immediate_lambda_callsite_iteration"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nresult = (lambda: read())()\nread = lambda: 0",
+                 2, id="immediate_lambda_rebind_body"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = read if False else 0\n"
+                 "result = read()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_rebind_skipped"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nfrom time import time as read\nresult = read()",
+                 None, id="immediate_lambda_rebind_from_alias"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nresult = (lambda read: read())(lambda: 0)\nread = lambda: 0",
+                 None, id="immediate_lambda_rebind_param"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nsaved = read if True else 0\n"
+                 "from time import time as read\nresult = saved()",
+                 2, id="immediate_lambda_rebind_escape"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nread = lambda: 0\nresult = (lambda: read())()",
+                 None, id="immediate_lambda_rebind_reverse"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = False and read\n"
+                 "result = read()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_ordered_skip"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "convert = [(convert := 0), *(convert for _ in (0,))]",
+                 None, id="immediate_lambda_ordered_store"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "convert = (lambda x: 0)([(lambda: convert)() for _ in (0,) if False])",
+                 None, id="immediate_lambda_ordered_false"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "convert = [*(convert for _ in (0,)), (convert := 0)]",
+                 2, id="immediate_lambda_ordered_reverse"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "convert = (lambda x: 0)([(lambda: convert)() for _ in (0,) if \n    convert and False])",
+                 3, id="immediate_lambda_ordered_filter_read"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "convert = (lambda x: 0)([(lambda: convert)() for _ in (0,) if True])",
+                 2, id="immediate_lambda_ordered_true"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = [*(read for _ in ())]\n"
+                 "result = read()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_escape_empty"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = [*(read for _ in (0,) if False)]\n"
+                 "result = read()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_escape_false"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = [*(read for _ in ())]\n"
+                 "(lambda x: x)(convert := 0)\nresult = read()",
+                 None, id="immediate_lambda_escape_reverse"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = [*(read for _ in (1,))]\n"
+                 "read = lambda: 0\nresult = padding[0]()",
+                 2, id="immediate_lambda_escape_escape"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = [*(read for _ in (1,) if convert and False)]\n"
+                 "read = lambda: 0",
+                 3, id="immediate_lambda_escape_filter_real"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nassert True\nresult = read()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_binding_assert"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = ((read := 0) for _ in (0,))\n"
+                 "result = read()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_binding_deferred"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = [*((read := 0) for _ in ())]\n"
+                 "result = read()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_binding_empty"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\n(lambda x: x)(read := lambda: 0)\nresult = read()",
+                 None, id="immediate_lambda_binding_replace"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = [*((read := lambda: 0) for _ in (0,))]\nresult = read()",
+                 None, id="immediate_lambda_binding_consume"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nresult = read()\n(lambda v: v)(read := lambda: 0)\nresult = read()",
+                 2, id="immediate_lambda_binding_prior"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nother = read\n"
+                 "(lambda x: x)(read := lambda: 0)\nvalue = other()\nresult = read()",
+                 2, id="immediate_lambda_binding_escaped"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nassert True\n(lambda x: x)(convert := 0)\nresult = read()",
+                 None, id="immediate_lambda_binding_reverse"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = [read for read in (0,)]\nresult = read()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_scope_comp"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\nclass Spare: pass\nresult = read()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_scope_class"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "result = [*(convert for _ in (0,))]\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_scope_star"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "convert = (lambda *xs: xs)(*(convert for _ in (0,) if False))",
+                 None, id="immediate_lambda_scope_false"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "convert = (lambda *xs: xs)(*(convert for _ in (0,) if True))",
+                 2, id="immediate_lambda_scope_true"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = lambda read: read\nresult = read()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_intervening_lambda_param"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\ndef unrelated(): pass\nresult = read()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_intervening_def"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "result = (lambda: [*(convert for _ in (0,))])()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_intervening_star"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = 0\nresult = read()\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_getter"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "result = (lambda x: x)(*(convert for _ in (0,)))\n(lambda x: x)(convert := 0)",
+                 2, id="immediate_lambda_consume"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "convert = (lambda x: 0)([(lambda: convert)() for _ in ()])",
+                 None, id="immediate_lambda_empty_arg"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "convert = (lambda x: convert)(*((convert := 0) for _ in (0,)))",
+                 None, id="immediate_lambda_generator_store"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "convert = (lambda x: convert)(*((convert :=\n    convert+1) for _ in (0,)))",
+                 3, id="immediate_lambda_generator_rhs"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = 0\n(lambda x: x)(convert := 0)\nresult = read()",
+                 None, id="immediate_lambda_getter_reverse"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "read = lambda: convert\npadding = 0\nread = lambda: 0\nresult = read()\n(lambda x: x)(convert := 0)",
+                 None, id="immediate_lambda_getter_rebound"),
+    pytest.param("config.py", "convert", "from config import convert\n"
+                 "(lambda x: x)(convert := 0)\nresult = (lambda x: x)(*(convert for _ in (0,)))",
+                 None, id="immediate_lambda_consume_reverse"),
+    pytest.param("config.py", "convert", "from config import convert\n"
                  "read = lambda: convert\nresult = read()\n(lambda x: x)(convert := 0)",
                  2, id="immediate_lambda_named_before"),
     pytest.param("config.py", "convert", "from config import convert\n"

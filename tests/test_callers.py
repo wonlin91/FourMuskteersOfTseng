@@ -475,6 +475,314 @@ def test_star_import_call_and_read_order(tmp_path, reader, expected):
     ("convert = (lambda x: convert)((False and flag) or (convert := 0))", None),
     ("convert = (lambda x: convert)((convert or True) and (convert := 0))", 2),
     ("convert = (lambda x: convert)((True or convert) and (convert := 0))", None),
+    ("read = lambda: convert\npadding = 0\nread = lambda: 0\nresult = read()", None),
+    ("read = lambda convert=0: convert\npadding = 0\nresult = read()", None),
+    ("read = lambda: convert\npadding = 0\nresult = read()\nread = lambda: 0", 2),
+    ("peek = lambda: convert\nimport math\nvalue = peek()\n(lambda y: y)(convert := 0)", 2),
+    ("result = (lambda item: item)(*(convert for convert in (0,)))", None),
+    ("peek = lambda: other\nresult = [convert for _ in ()]", 3),
+    ("peek = lambda: other\nresult = (convert := 0) + convert", 3),
+    ("read = lambda: convert\nvalue = (lambda x: read())(read := lambda: 0)\nread = lambda: 0", None),
+    ("read = lambda: convert\nvalue = (lambda x=(read := lambda: 0): read())()\nread = lambda: 0", None),
+    ("read = lambda: convert\nvalue = (lambda: read())()\nanswer = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nread = (lambda: read())()", 2),
+    ("convert = (lambda x, *, y: y)(*((convert := 0) for _ in (0,)), y=convert)", 2),
+    ("result = (lambda x, *, y: x)(*(convert for _ in (0,)), y=(convert := 0))", None),
+    ("result = (lambda x, *, y: x)(*(0 for _ in (\n    convert,)), y=(convert := 0))", 3),
+    ("convert = (lambda a, x, *, y: y)(1, *((convert := 0) for _ in (0,)), y=convert)", None),
+    ("result = (lambda a, x, *, y: x)(1, *(convert for _ in (0,)), y=(convert := 0))", 2),
+    ("read = lambda: convert\nbox = {}\nread = box[(lambda: 0)()] = lambda: 0\nresult = read()", None),
+    ("read = lambda: convert\nbox = {}\nresult = read()\nread = box[(lambda: 0)()] = lambda: 0", 2),
+    ("read = lambda: convert\nbox = {}\n"
+     "saved = read\nread = box[(lambda: 0)()] = lambda: 0\nresult = saved()", 2),
+    ("result = (lambda x, *, y: x)(*(convert for _ in (0,)),\n    y=(convert := convert+1))", 3),
+    ("result = (lambda *xs, y: xs)(*(0 for _ in (0,) if convert), y=(convert := 0))", None),
+    ("result = (lambda *xs, y, z: xs)(*(convert for _ in (0,)), y=0, z=(convert := 0))", None),
+    ("result = (lambda *xs, y: xs)(*(convert for _ in (0,)), *(), y=(convert := 0))", 2),
+    ("result = (lambda x, *, y: x)(*(convert for _ in (0,)), **{\"y\": (convert := 0)})", None),
+    ("result = f(*(convert for _ in (0,)), y=(convert := 0))", None),
+    ("result = f(1, *(convert for _ in (0,)), y=(convert := 0))", 2),
+    ("result = f(*((convert := 0) for _ in (0,)), y=convert)", 2),
+    ("read = lambda: convert\nbox = {}\n"
+     "other = box[(lambda: 0)()] = lambda: 0\nresult = read()\n(lambda x:x)(convert := 0)", 2),
+    ("read = lambda: convert\nclass Spare: read = 0; unused = read\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = 0\nresult: int = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nclass Spare: read = 0; unused = read\n"
+     "(lambda x: x)(convert := 0)\nresult: int = read()", None),
+    ("read = lambda: convert\nclass Spare: read = 0; unused = read\nread = lambda: 0\nresult = read()", None),
+    ("read = lambda: convert\nclass Spare:\n    global read\n    read = lambda: 0\nresult: int = read()", None),
+    ("read = lambda: convert\nsaved = read\nread = lambda: 0\nresult = saved()", 2),
+    ("read = lambda: convert\nclass Spare: saved = read\nread = lambda: 0\nresult = Spare.saved()", 2),
+    ("read: object = lambda: convert\npadding = 0\nresult: int = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = 0\nresult: int = (lambda: read())()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = 0\n"
+     "result: int = (lambda read: read())(lambda: 0)\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\nclass Spare:\n"
+     "    global read\n    read = lambda: 0\n    unused = read\nresult = read()", None),
+    ("read = lambda: convert\nclass Spare: saved = read\nresult = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nsaved = read\n"
+     "class Spare:\n    global read\n    read = lambda: 0\nresult = saved()", 2),
+    ("read = lambda: convert\nread: object\nresult = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nread: object = lambda: 0\nresult: int = read()", None),
+    ("read = lambda: convert\nalias = read\nresult = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nclass Spare:\n"
+     "    global read\n    saved = read\n    read = lambda: 0\nresult = Spare.saved()", 2),
+    ("read = lambda: convert\nbox = {}\nconvert = box[read()] = 0", None),
+    ("read = lambda: convert\nbox = {}\nbox[read()] = convert = 0", 2),
+    ("read = lambda: convert\nbox = {}\nconvert, box[read()] = 0, 1", None),
+    ("read = lambda: convert\nbox = {}\nbox[read()], convert = 0, 1", 2),
+    ("read = lambda: convert\nbox = {}\nconvert = box[read()] = convert + 1", 4),
+    ("read = lambda: convert\nbox = {}\nconvert = box[read()] = read()", 2),
+    ("read = lambda: convert\nbox = {}\nitem = box[read()] = (convert := 0)", None),
+    ("read = lambda: convert\nbox = {}\nif __debug__: convert = box[read()] = 0\nconvert = 0", None),
+    ("read = lambda: convert\nbox = {}\nif __debug__: box[read()] = convert = 0\nconvert = 0", 2),
+    ("read = lambda: convert\nbox = {}\nread = box[read()] = lambda: 0", None),
+    ("read = lambda: convert\nbox = {}\nbox[read()] = read = lambda: 0", 2),
+    ("read = lambda: convert\nbox = {}\nif __debug__: read = box[read()] = lambda: 0\nconvert = 0", None),
+    ("read = lambda: convert\nbox = {}\nif __debug__: box[read()] = read = lambda: 0\nconvert = 0", 2),
+    ("read = lambda: convert\nbox = {}\nsaved = read\nread = box[read()] = lambda: 0\nresult = saved()", 2),
+    ("read = lambda: convert\nbox = {}\nresult = read()\nread = box[read()] = lambda: 0", 2),
+    ("read = lambda: convert\nbox = {}\nif __debug__: read = box[read()] = lambda: 0\nread()\nconvert = 0", 2),
+    ("read = lambda: convert\nbox = {}\nread = box[read()] = lambda: 0\nresult = convert", 5),
+    ("read = lambda: convert\n"
+     "convert = (lambda *xs: xs)(*(read() for i in (0,) if i == 0 if (read := lambda: 0)))", None),
+    ("read = lambda: convert\n"
+     "convert = (lambda x: x)(__debug__ and (read := lambda: 0) and read())", None),
+    ("read = lambda: convert\n"
+     "convert = (lambda *xs: xs)(*(i for i in (0,) if i == 0 if read() if (read := lambda: 0)))", 2),
+    ("read = lambda: convert\n"
+     "convert = (lambda x: x)(__debug__ and read() and (read := lambda: 0))", 2),
+    ("read = lambda: convert\n"
+     "result = (lambda *xs: xs)(*(read() for i in (0,) if i == 0 if (read := lambda: 0)))\nread()\nconvert = 0", 2),
+    ("read = lambda: convert\n"
+     "result = (lambda x: x)(__debug__ and (read := lambda: 0) and read())\nread()\nconvert = 0", 2),
+    ("read = lambda: convert\n"
+     "convert = ((read := lambda: 0), read()) if __debug__ else 0", None),
+    ("read = lambda: convert\n"
+     "convert = ((read := lambda: 0), read()) if __debug__ else read()", 2),
+    ("read = lambda: convert\n"
+     "result = (read := lambda: 0) if __debug__ else (read := lambda: 1)\nread()\nconvert = 0", None),
+    ("read = lambda: convert\n"
+     "(read := read)\nread()\nconvert = 0", 2),
+    ("read = lambda: convert\n"
+     "convert = (lambda x: x)(__debug__ and (read := read) and read())", 2),
+    ("read = lambda: convert\n"
+     "convert = (lambda *xs: xs)(*(read() for i in (0,) if i == 0 if (read := read)))", 2),
+    ("read = lambda: convert\n"
+     "result = True and (read := lambda: 0)\nread()\nconvert = 0", None),
+    ("read = lambda: convert\n"
+     "result = (lambda *xs: xs)(*(read() for i in (0,) if True if (read := lambda: 0)))\nread()\nconvert = 0", None),
+    ("read = lambda: convert\n"
+     "if __debug__: ((read := lambda: 0), read())\nread()\nconvert = 0", 2),
+    ("read = lambda: convert\n"
+     "if __debug__: ((read := lambda: 0), read())\nconvert = 0", None),
+    ("read = lambda: convert\n"
+     "convert = 0 < int(__debug__) < ((read := lambda: 0), 2)[1] < read()", None),
+    ("read = lambda: convert\n"
+     "convert = 0 < int(__debug__) < read() < ((read := lambda: 0), 2)[1]", 2),
+    ("read = lambda: convert\n"
+     "(lambda x: x)(read := lambda: 0)\n(read := read)\nread()\nconvert = 0", None),
+    ("read = lambda: convert\n"
+     "convert = __debug__ and (read := (read(), lambda: 0)[1]) and read()", 2),
+    ("read = lambda: convert\nread()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = 0\nread()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nresult = (lambda x: x)(*(read() for _ in (0,)))\n"
+     "(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\n(lambda x: x)(convert := 0)\nread()", None),
+    ("read = lambda: convert\nread = lambda: 0\nread()\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\nresult = (lambda *xs: xs)(*(read() for _ in ()))\n"
+     "(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\nresult = (read() for _ in (0,))\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\n(lambda read: read())(lambda: 0)\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\nresult = (lambda x: x)(*(read() for read in (lambda: 0,)))\n"
+     "(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\n(lambda convert: read())(0)\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nresult = (lambda x: x)(*(read() for convert in (0,)))\n"
+     "(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nFalse and read()\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\nresult = (lambda *xs: xs)(*(read() for _ in (0,) if False))\n"
+     "(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\nresult = (lambda x: x)(*(x for x in (read(),)))\n"
+     "(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\n(read(), (convert := 0))", 2),
+    ("read = lambda: convert\n((convert := 0), read())", None),
+    ("read = lambda: convert\nresult = (lambda x, *, y: x)(*(read() for _ in (0,)), y=(convert := 0))", None),
+    ("read = lambda: convert\nresult = (lambda *xs, y: xs)(0, *(read() for _ in (0,)), y=(convert := 0))", 2),
+    ("read = lambda: convert\n(lambda: ((read := lambda: 0), read()))()\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\nresult = (lambda read: [*(read() for _ in (0,))])(lambda: 0)\n"
+     "(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\nunused = lambda: read()\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\nunused = (lambda: (yield read()))()\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\nclass Spare:\n    read = lambda: 0\n    read()\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\nresult = [read() for _ in ()]\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\nresult = (lambda: read())()\nread = lambda: 0", 2),
+    ("read = lambda: convert\npadding = read if False else 0\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nfrom time import time as read\nresult = read()", None),
+    ("read = lambda: convert\nresult = (lambda read: read())(lambda: 0)\nread = lambda: 0", None),
+    ("read = lambda: convert\nsaved = read if True else 0\n"
+     "from time import time as read\nresult = saved()", 2),
+    ("read = lambda: convert\nread = lambda: 0\nresult = (lambda: read())()", None),
+    ("read = lambda: convert\nresult = (lambda read=read: read())()\nread = lambda: 0", 2),
+    ("read = lambda: convert\nresult = lambda: read()\nread = lambda: 0", None),
+    ("read = lambda: convert\nresult = (lambda: (yield read()))()\nread = lambda: 0", None),
+    ("read = lambda: convert\nresult = (lambda: ((read := lambda: 0), read()))()\nread = lambda: 0", None),
+    ("read = lambda: convert\npadding = 0 if True else read\nresult = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nresult = 0 if read() else 1\nread = lambda: 0", 2),
+    ("read = lambda: convert\nresult = read()\nfrom time import time as read", 2),
+    ("read = lambda: convert\nfrom time import time as clock\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nimport time as read\nresult = read.time()", None),
+    ("read = lambda: convert\nresult = (lambda: read() if False else 0)()\nread = lambda: 0", None),
+    ("read = lambda: convert\nfrom time import time as read\nresult = convert", 4),
+    ("read = lambda: convert\npadding = False and read\nresult = read()\n(lambda x: x)(convert := 0)", 2),
+    ("convert = [(convert := 0), *(convert for _ in (0,))]", None),
+    ("convert = (lambda x: 0)([(lambda: convert)() for _ in (0,) if False])", None),
+    ("convert = [*(convert for _ in (0,)), (convert := 0)]", 2),
+    ("convert = (lambda x: 0)([(lambda: convert)() for _ in (0,) if \n    convert and False])", 3),
+    ("convert = (lambda x: 0)([(lambda: convert)() for _ in (0,) if True])", 2),
+    ("read = lambda: convert\npadding = True or read\nresult = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nsaved = True and read\nread = lambda: 0\nresult = saved()", 2),
+    ("read = lambda: convert\npadding = False and read\n(lambda x: x)(convert := 0)\nresult = read()", None),
+    ("convert = [(convert :=\n    convert + 1), *(convert for _ in (0,))]", 3),
+    ("convert = [False and (convert := 0), *(convert for _ in (0,))]", 2),
+    ("convert = (lambda x: 0)([(lambda: convert)() for _ in (0,) if False if convert])", None),
+    ("convert = (lambda x: 0)([(lambda: convert)() for _ in (0,) if flag])", 2),
+    ("convert = (lambda x: 0)([(lambda: convert)() for _ in (\n    convert,) if False])", 3),
+    ("read = lambda: convert\npadding = [*(read for _ in ())]\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = [*(read for _ in (0,) if False)]\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = (read for _ in (0,))\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = [*(read for _ in ())]\n"
+     "(lambda x: x)(convert := 0)\nresult = read()", None),
+    ("read = lambda: convert\npadding = [*(read for _ in (1,))]\nread = lambda: 0\nresult = padding[0]()", 2),
+    ("read = lambda: convert\npadding = [*(x for x in (read(),) if False)]\n"
+     "read = lambda: 0\nresult = read()", 2),
+    ("read = lambda: convert\npadding = [*(0 for _ in (1,) if (saved := read) if False)]\n"
+     "read = lambda: 0\nresult = saved()", 2),
+    ("read = lambda: convert\npadding = [*(read for _ in ())]\nread = lambda: 0\nresult = read()", None),
+    ("read = lambda: convert\npadding = [*(read for read in (0,))]\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = [*(0 for _ in (1,) if False if read)]\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = [*(read for i in (1,) for _ in ())]\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = [*(0 for _ in (1,) if False and read)]\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = [*(read for _ in items if enabled)]\n"
+     "read = lambda: 0\nresult = padding[0]()", 2),
+    ("read = lambda: convert\npadding = (x for x in (read,))\nread = lambda: 0\nresult = next(padding)()", 2),
+    ("read = lambda: convert\npadding = [*(read for _ in (1,) if (read := lambda: 0) if False)]\n"
+     "read = lambda: 0\nresult = read()", None),
+    ("read = lambda: convert\npadding = [*(read for _ in (convert,) if False)]\nread = lambda: 0", 3),
+    ("read = lambda: convert\npadding = [*(read for _ in (1,) if convert and False)]\nread = lambda: 0", 3),
+    ("read = lambda: convert\nassert True\nresult = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = ((read := 0) for _ in (0,))\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = [*((read := 0) for _ in ())]\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\n(lambda x: x)(read := lambda: 0)\nresult = read()", None),
+    ("read = lambda: convert\npadding = [*((read := lambda: 0) for _ in (0,))]\nresult = read()", None),
+    ("read = lambda: convert\npadding = (read := lambda: 0)\nresult = read()", None),
+    ("read = lambda: convert\npadding = False and (read := lambda: 0)\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = flag and (read := lambda: 0)\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = [*((read := 0) for _ in (0,) if False)]\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = (lambda: (read := 0))()\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nresult = read()\n(lambda v: v)(read := lambda: 0)\nresult = read()", 2),
+    ("read = lambda: convert\nother = read\n"
+     "(lambda x: x)(read := lambda: 0)\nvalue = other()\nresult = read()", 2),
+    ("read = lambda: convert\nassert True\n(lambda x: x)(convert := 0)\nresult = read()", None),
+    ("get_value = lambda: convert\nassert ok\n"
+     "unused = ((get_value := 0) for n in data)\nanswer = get_value()\n(lambda item: item)(convert := 0)", 2),
+    ("read = lambda: convert\n(lambda v: v)(read := read)\nresult = read()", 2),
+    ("read = lambda: convert\nif flag:\n    other = 0\nresult = read()\n(lambda x: x)(convert := 0)", 2),
+    ("get = lambda: convert\nother = lambda: unknown\n"
+     "assert other\nresult = get()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = (convert := 0)\nresult = read()", None),
+    ("read = lambda: convert\npadding = [read for read in (0,)]\nresult = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nclass Spare: pass\nresult = read()\n(lambda x: x)(convert := 0)", 2),
+    ("result = [*(convert for _ in (0,))]\n(lambda x: x)(convert := 0)", 2),
+    ("convert = (lambda *xs: xs)(*(convert for _ in (0,) if False))", None),
+    ("convert = (lambda *xs: xs)(*(convert for _ in (0,) if True))", 2),
+    ("convert = (lambda *xs: xs)(*(convert for _ in (\n    convert,) if False))", 3),
+    ("convert = (lambda *xs: xs)(*(convert for _ in (0,) if\n    convert and False))", 3),
+    ("convert = (lambda *xs: xs)(*(0 for _ in (0,) if convert if False))", 2),
+    ("convert = (lambda *xs: xs)(*(convert for _ in (0,) if False if convert))", None),
+    ("read = lambda: convert\npadding = [(x, read) for read in (0,) for x in (read,)]\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nclass read: pass\nresult = read()\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\nclass Spare:\n    global read\n    read = lambda: 1\n"
+     "result = read()\n(lambda x: x)(convert := 0)", None),
+    ("pull = lambda: convert\nunused = [pull for pull in [1]]\nclass Padding: pass\n"
+     "answer = pull()\n(lambda n: n)(convert := 0)", 2),
+    ("read = lambda: convert\nclass Spare: pass\n(lambda x: x)(convert := 0)\nresult = read()", None),
+    ("(lambda x: x)(convert := 0)\nresult = [*(convert for _ in (0,))]", None),
+    ("result = [(convert for _ in (0,))]\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: [*(convert for _ in (0,))]\n(lambda x: x)(convert := 0)", None),
+    ("result = [*(convert for convert in (0,))]", None),
+    ("result = [*((convert := 0) for _ in (1,))]\nread = convert", None),
+    ("read = lambda: convert\npadding = lambda read: read\nresult = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\ndef unrelated(): pass\nresult = read()\n(lambda x: x)(convert := 0)", 2),
+    ("result = (lambda: [*(convert for _ in (0,))])()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\ndef read(): return 0\nresult = read()", None),
+    ("read = lambda: convert\ndef unrelated(value=(read := lambda: 0)): pass\n"
+     "result = read()\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\n@((read := lambda: 0), staticmethod)[1]\ndef unrelated(): pass\n"
+     "result = read()\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\ndef unrelated(value=(convert := 0)): pass\n"
+     "result = read()\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\n@((convert := 0), staticmethod)[1]\ndef unrelated(): pass\n"
+     "result = read()\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\npadding = lambda n=(convert := 0): n\n"
+     "result = read()\n(lambda x: x)(convert := 0)", None),
+    ("read = lambda: convert\ndef unrelated(): pass\n(lambda x: x)(convert := 0)\nresult = read()", None),
+    ("take = lambda: convert\nskip = lambda take: take\ndef spare(take): return take\n"
+     "answer = take()\n(lambda n: n)(convert := 0)", 2),
+    ("(lambda x: x)(convert := 0)\nresult = (lambda: [*(convert for _ in (0,))])()", None),
+    ("result = (lambda convert: [*(convert for _ in (0,))])(1)", None),
+    ("result = (lambda: [*(convert for convert in (0,))])()", None),
+    ("result = (lambda: [(convert for _ in (0,))])()\n(lambda x: x)(convert := 0)", None),
+    ("result = (lambda: [*(convert for _ in ())])()", None),
+    ("read = lambda: convert\ndef unrelated(value=(read := lambda: 0)): pass\n"
+     "result = read()", None),
+    ("read = lambda: convert\n@((read := lambda: 0), staticmethod)[1]\ndef unrelated(): pass\n"
+     "result = read()", None),
+    ("read = lambda: convert\ndef unrelated(val=False and (read := lambda: 0)): pass\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = lambda n=(False and (read := lambda: 0)): n\n"
+     "result = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\npadding = 0\nresult = read()\n(lambda x: x)(convert := 0)", 2),
+    ("result = (lambda x: x)(*(convert for _ in (0,)))\n(lambda x: x)(convert := 0)", 2),
+    ("convert = (lambda x: 0)([(lambda: convert)() for _ in ()])", None),
+    ("convert = (lambda x: convert)(*((convert := 0) for _ in (0,)))", None),
+    ("convert = (lambda x: convert)(*((convert :=\n    convert+1) for _ in (0,)))", 3),
+    ("read = lambda: convert\npadding = 0\n(lambda x: x)(convert := 0)\nresult = read()", None),
+    ("read = lambda: convert\npadding = 0\nread = lambda: 0\nresult = read()\n(lambda x: x)(convert := 0)", None),
+    ("(lambda x: x)(convert := 0)\nresult = (lambda x: x)(*(convert for _ in (0,)))", None),
+    ("fetch = lambda: convert\nlabel = 'other'\ncount = 2 + 3\nanswer = fetch()\n(lambda item: item)(convert := 0)", 2),
+    ("fetch = lambda convert=3: convert\nlabel = 1\nanswer = fetch()\n(lambda item: item)(convert := 0)", None),
+    ("fetch = lambda: convert\nfetch, extra = other, 1\nanswer = fetch()\n(lambda item: item)(convert := 0)", None),
+    ("fetch = lambda: convert\nother = (fetch := lambda: 0)\nanswer = fetch()\n(lambda item: item)(convert := 0)", None),
+    ("fetch = lambda: convert\nunused = lambda: 0\nanswer = fetch()\n(lambda item: item)(convert := 0)", 2),
+    ("convert = (lambda item: item)(*(convert for convert in (0,)))", None),
+    ("convert = (lambda item: 0)([(lambda: convert)() for i in (1,)])", 2),
+    ("convert = (lambda item: 0)([(lambda: convert)() for i in items])", 2),
+    ("convert = (lambda *args: convert)(*((convert := 0) for i in ()))", 2),
+    ("convert = (lambda convert: convert)(*(x for x in (0,)))", None),
+    ("convert = (lambda convert: convert)(*(convert for i in (1,)))", 2),
+    ("convert = (lambda *args: convert)(*((convert := 0) for i in (1,) if enabled))", 2),
+    ("result = (lambda x: x)((convert for _ in (0,)))\n(lambda x: x)(convert := 0)", None),
+    ("convert = (lambda x: convert)(((convert := 0) for _ in (0,)))", 2),
+    ("call = lambda: (lambda item: item)(*(convert for i in (1,)))\nconvert = 0", None),
+    ("convert = (lambda a,b: b)(convert := 0, *(convert for i in (1,)))", None),
+    ("convert = (lambda a,b: b)(*(convert for i in (1,)), convert := 0)", 2),
     ("read = lambda: convert\nresult = read()\n(lambda x: x)(convert := 0)", 2),
     ("read = lambda: convert\n(lambda x: x)(convert := 0)\nresult = read()", None),
     ("read = lambda: convert\nresult = read()\nconvert = 0", 2),
