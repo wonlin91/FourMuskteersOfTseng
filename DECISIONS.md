@@ -307,3 +307,9 @@
 **Why** — A GitHub account alone cannot show who checked the change, who made the decision or what the agent actually did. Keeping those facts separate makes the review auditable without publishing private conversations or credentials.
 
 **Effective date** — Only after this revision merges into `main`. The previous rules govern this PR through merge. Earlier actions, including automated handoffs and any departures from the rules, remain subject to the version in force at the time.
+
+## 2026-12-16 — What we learned from R6 and R8
+
+We changed how we worked before updating our rules in [#60](https://github.com/wonlin91/FourMuskteersOfTseng/pull/60) and left gaps in the review record. The old R8 may have gone too far by requiring a person to perform every visible action. Clicking *Submit* by hand says little about the quality of a review. R6 rightly kept people accountable but gave little guidance on verifying and recording an independent agent's technical findings.
+
+For example, a non-author teammate could rerun the agent's test on the current head, confirm that an earlier commit's approval leaves `owner-ack` pending, and personally record the result and their decision to approve on the PR, explaining why. Only then, with that teammate's explicit authorisation, could an agent submit the approval for that SHA. Merging would require separate authorisation.
