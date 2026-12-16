@@ -283,3 +283,15 @@
 **Led by** — yixiang0706 (outgoing), with wonlin91 taking over.
 
 **Next turn** — The handoff to FatFang is tentatively scheduled for December 18, 2026.
+
+## 2026-12-16 — Follow-up to CP2 feedback
+
+**What changed:** #34 documented both workflows and the key environment. #46 added the local Python requirement. The setup check now covers the GitHub event policy too. #50 revised R5 and added a guideline version history.
+
+**Why:** Running the workflows here does not test the setup instructions in a new repository. A green status alone cannot show whether a reviewer understood the change or whether we followed our review rules.
+
+**Still to verify:** Two teammates should follow only the README in a fresh repository, record where they get stuck and check the card, owner request and status through approval and another push. Record the steps in a worksheet and have each teammate explain what they learned.
+
+**Proposed PR audit:** Check past PRs against the guideline version in force at the time. Look for the AI disclosure (R1), the behaviour a human reviewer checked (R6) and what was fixed after review. Under the revised R5, AI-generated code needs independent AI review before teammate review. Only if independent AI review is impossible may the PR instead explain why and obtain approvals from two teammates other than the author.
+
+**Proposed comparison:** Compare reviews with and without ChangeSignal to see whether someone outside the team can identify the affected module and explain the risk. This needs human evidence before we can report an outcome.
