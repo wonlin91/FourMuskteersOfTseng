@@ -66,7 +66,7 @@ from pathlib import Path
 
 from .modules import _matches
 
-SKIP_DIRS = {".git", "venv", ".venv", "node_modules", "__pycache__"}
+SKIP_DIRS = {".git", "venv", ".venv", "node_modules", "__pycache__", "evals"}
 TEST_DIRS = {"tests", "test"}
 
 
