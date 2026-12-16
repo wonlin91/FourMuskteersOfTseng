@@ -512,6 +512,26 @@ def test_star_import_call_and_read_order(tmp_path, reader, expected):
      "(lambda x: x)(convert := 0)\nresult: int = read()", None),
     ("read = lambda: convert\nclass Spare: read = 0; unused = read\nread = lambda: 0\nresult = read()", None),
     ("read = lambda: convert\nclass Spare:\n    global read\n    read = lambda: 0\nresult: int = read()", None),
+    ("read = lambda: convert\nread = read\nresult = read()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nsaved = (lambda: read)()\nread = lambda: 0\nresult = saved()", 2),
+    ("read = lambda: convert\nread = read\nread = lambda: 0\nresult = read()", None),
+    ("read = lambda: convert\nread = read\n(lambda x: x)(convert := 0)\nresult = read()", None),
+    ("read = lambda: convert\n"
+     "saved = (lambda read: read)(lambda: 0)\nread = lambda: 0\nresult = saved()", None),
+    ("read = lambda: convert\n"
+     "saved = (lambda: ((read := lambda: 0), read)[1])()\nread = lambda: 0\nresult = saved()", None),
+    ("fetch = lambda: convert\nfetch = fetch\nresult = fetch()\n(lambda x: x)(convert := 0)", 2),
+    ("read = lambda: convert\nsaved = (lambda other: read)(0)\nread = lambda: 0\nresult = saved()", 2),
+    ("read = lambda: convert\n"
+     "saved = (lambda read: (lambda: read)())(lambda: 0)\nread = lambda: 0\nresult = saved()", None),
+    ("read = lambda: convert\n"
+     "saved = [(lambda: read)() for read in (lambda: 0,)][0]\nread = lambda: 0\nresult = saved()", None),
+    ("read = lambda: convert\nread = read\nsaved = read\nread = lambda: 0\nresult = saved()", 2),
+    ("read = lambda: convert\nread = read\nread()\nread = lambda: 0\nconvert = 0", 2),
+    ("read = lambda: convert\n"
+     "saved = (lambda: ((read := lambda: 0), (lambda: read)())[1])()\nread = lambda: 0\nresult = saved()", None),
+    ("read = lambda: convert\n"
+     "saved = (lambda x: read)(read := lambda: 0)\nread = lambda: 0\nresult = saved()", None),
     ("read = lambda: convert\nsaved = read\nread = lambda: 0\nresult = saved()", 2),
     ("read = lambda: convert\nclass Spare: saved = read\nread = lambda: 0\nresult = Spare.saved()", 2),
     ("read: object = lambda: convert\npadding = 0\nresult: int = read()\n(lambda x: x)(convert := 0)", 2),

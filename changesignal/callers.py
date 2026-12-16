@@ -540,6 +540,16 @@ def _class_header(cls):
     return [*cls.decorator_list, *getattr(cls, "type_params", ()), *cls.bases, *cls.keywords]
 
 
+def _same_getter(name, value, getters):
+    return name in getters and isinstance(value, ast.Name) and value.id == name
+
+
+def _remember_getter(node, getters, referenced, hidden):
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in hidden:
+        if node.id in getters:
+            referenced.add(getters[node.id])
+
+
 def _track_getter_references(stmt, getters, referenced, replace, class_locals=None):
     """Keep possible escapes separate from changes to the module binding."""
     track_stores = False
@@ -594,10 +604,8 @@ def _track_getter_references(stmt, getters, referenced, replace, class_locals=No
                     stack.extend(_getter_comprehension_nodes(node, local))
                     continue
                 else:
-                    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in local:
-                        if node.id in getters:
-                            referenced.add(getters[node.id])
-                    elif isinstance(node, ast.NamedExpr) and node.target.id in watched:
+                    _remember_getter(node, getters, referenced, local)
+                    if isinstance(node, ast.NamedExpr) and node.target.id in watched:
                         track_stores = True
                     children = ast.iter_child_nodes(node)
                 stack.extend((child, local) for child in children)
@@ -702,7 +710,7 @@ def _calls_to_targets(tree, path, targets):
                 for expr in nodes:
                     name = expr.target.id
                     # Reassigning a tracked getter to itself preserves its identity.
-                    if name in getters and isinstance(expr.value, ast.Name) and expr.value.id == name:
+                    if _same_getter(name, expr.value, getters):
                         continue
                     store(name)
             elif kind == "conditional":
@@ -759,6 +767,8 @@ def _calls_to_targets(tree, path, targets):
                     for name in bound:
                         _hide(name, *local[:2])
                     lambda_scopes.append(captured | bound)
+                    # Returning a getter can let it escape just like saving the name directly.
+                    _remember_getter(func.body, getters, referenced_getters, lambda_scopes[-1] | iteration_scopes[-1])
                     yield from scan([func.body], local, inputs=True)
                     lambda_scopes.pop()
             elif kind == "comprehension":
@@ -850,6 +860,9 @@ def _calls_to_targets(tree, path, targets):
             # evaluation order for getter replacements and source bindings.
             direct = isinstance(stmt, (ast.Expr, ast.Assign, ast.AugAssign, ast.AnnAssign, ast.ClassDef, *FUNCTION_NODES))
             assigned, value = _single_assignment(stmt) if not in_class else (None, None)
+            if isinstance(stmt, ast.Assign) and _same_getter(assigned, value, getters):
+                # A plain self-assignment neither replaces the getter nor saves another reference.
+                continue
             track_stores = _track_getter_references(
                 stmt, getters, referenced_getters, replace_getter, local if in_class else None)
             if in_class and isinstance(stmt, ast.Global):

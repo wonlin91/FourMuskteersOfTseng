@@ -869,6 +869,24 @@ def test_star_import_reviewer_requests_follow_read_order(tmp_path, monkeypatch, 
                  None, id="shared_package_local_alias"),
 ])
 def test_class_reader_requests(tmp_path, monkeypatch, approved, source, symbol, reader, line):
+    _check_reader_requests(tmp_path, monkeypatch, "Direct" if approved else None, source, symbol, reader, line)
+
+
+@pytest.mark.parametrize("approver", [None, "Direct", "Reader"])
+@pytest.mark.parametrize("body, line", [
+    ("read = read\nresult = read()\n(lambda x: x)(convert := 0)", 2),
+    ("saved = (lambda: read)()\nread = lambda: 0\nresult = saved()", 2),
+    ("read = read\nread = lambda: 0\nresult = read()", None),
+    ("read = read\n(lambda x: x)(convert := 0)\nresult = read()", None),
+    ("saved = (lambda read: read)(lambda: 0)\nread = lambda: 0\nresult = saved()", None),
+    ("saved = (lambda: ((read := lambda: 0), read)[1])()\nread = lambda: 0\nresult = saved()", None),
+])
+def test_immediate_lambda_getter_requests(tmp_path, monkeypatch, approver, body, line):
+    reader = f"from config import convert\nread = lambda: convert\n{body}"
+    _check_reader_requests(tmp_path, monkeypatch, approver, "config.py", "convert", reader, line)
+
+
+def _check_reader_requests(tmp_path, monkeypatch, approver, source, symbol, reader, line):
     monkeypatch.setattr("changesignal.main.REPO_ROOT", tmp_path)
     modules = [{"name": "direct", "owner": "Direct", "paths": [source]},
                {"name": "reader", "owner": "Reader", "paths": ["reader.py"]}]
@@ -880,16 +898,16 @@ def test_class_reader_requests(tmp_path, monkeypatch, approved, source, symbol, 
     (tmp_path / "reader.py").write_text(reader + "\n")
     patches = {source: f"@@ -1 +1 @@\n-{symbol} = 1\n+{symbol} = 2\n"}
 
-    api = FakeAPI([review("Direct", "APPROVED")] if approved else [])
+    api = FakeAPI([review(approver, "APPROVED")] if approver else [])
     result = reconcile(api, pr(), [source], "pull_request", modules, patches, write_card=False)
     hits = [(c["location"], c["changed_file"], c["symbol"]) for c in result["affected"]
             if c["kind"] == "possible_caller"]
     assert hits == ([(f"reader.py:{line}", source, symbol)] if line else [])
-    missing = [] if approved else ["Direct"]
-    requests = missing + (["Reader"] if line else [])
+    missing = [] if approver == "Direct" else ["Direct"]
+    requests = missing + (["Reader"] if line and approver != "Reader" else [])
     assert api.requested == ([requests] if requests else [])
     assert result["missing"] == missing
-    assert result["state"] == api.statuses[-1][1] == ("success" if approved else "pending")
+    assert result["state"] == api.statuses[-1][1] == ("success" if approver == "Direct" else "pending")
 
 
 def test_callers_only_status_says_who_was_asked(monkeypatch):
