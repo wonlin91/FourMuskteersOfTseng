@@ -59,6 +59,7 @@ to sign off; only owners of touched paths are (see main.reconcile and CP1's huma
 import ast
 import os
 import re
+from collections import defaultdict
 from importlib.machinery import EXTENSION_SUFFIXES
 from itertools import groupby
 from pathlib import Path
@@ -216,17 +217,21 @@ def _assigned_names(node):
     if isinstance(node, ast.AnnAssign):
         targets = [node.target] if node.value is not None else []
     else:
-        targets = list(node.targets)  # a copy: the loop below empties it, and the AST is shared
-    names = []
-    while targets:
-        target = targets.pop()
-        if isinstance(target, ast.Name):
-            names.append(target.id)
-        elif isinstance(target, (ast.Tuple, ast.List)):
-            targets.extend(target.elts)
+        targets = node.targets
+    return {t.id for t in _assignment_targets(targets) if isinstance(t, ast.Name)}
+
+
+def _assignment_targets(targets):
+    """Unpack left to right, keeping attribute and subscript targets intact."""
+    stack = list(reversed(targets))
+    while stack:
+        target = stack.pop()
+        if isinstance(target, (ast.Tuple, ast.List)):
+            stack.extend(reversed(target.elts))
         elif isinstance(target, ast.Starred):
-            targets.append(target.value)
-    return {n for n in names if not (n.startswith("__") and n.endswith("__"))}
+            stack.append(target.value)
+        elif not (isinstance(target, ast.Name) and target.id.startswith("__") and target.id.endswith("__")):
+            yield target
 
 
 def _constant_names(tree):
@@ -342,34 +347,282 @@ def _span(node):
 _EAGER_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp)
 
 
-def _module_nodes(statements, nested):
-    """Visit immediate expressions in order. Save deferred bodies for a later pass."""
+def _lambda_scope(func):
+    """Collect local bindings and yields. Nested defaults belong here, nested bodies do not."""
+    bound = {arg.arg for arg in ast.iter_child_nodes(func.args) if isinstance(arg, ast.arg)}
+    is_generator = False
+    stack = [func.body]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.Yield, ast.YieldFrom)):
+            is_generator = True
+        elif isinstance(node, ast.NamedExpr):
+            bound.add(node.target.id)
+        stack.extend(ast.iter_child_nodes(node.args if isinstance(node, ast.Lambda) else node))
+    return bound, is_generator
+
+
+def _literal_bool(expr):
+    """Stop at the first decisive literal or unknown operand, in evaluation order."""
+    if isinstance(expr, ast.Constant) and type(expr.value) is bool:
+        return expr.value
+    if isinstance(expr, ast.BoolOp):
+        stop_on = isinstance(expr.op, ast.Or)
+        for part in expr.values:
+            value = _literal_bool(part)
+            if value is None or value is stop_on:
+                return value
+        return not stop_on
+    return None
+
+
+def _bool_operands(expr):
+    """Split a short-circuit chain into a guaranteed prefix and a possible tail."""
+    always, optional = [], []
+    stop_on = isinstance(expr.op, ast.Or)  # True ends an OR, False ends an AND.
+    dest = always
+    stack = list(reversed(expr.values))
+    while stack:
+        part = stack.pop()
+        if isinstance(part, ast.BoolOp) and type(part.op) is type(expr.op):
+            stack.extend(reversed(part.values))
+            continue
+        literal = _literal_bool(part)
+        if literal is not None:
+            if literal is stop_on:
+                break
+            continue
+        dest.append(part)
+        dest = optional
+    return always, optional
+
+
+def _getter_body(node, getters):
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.args and not node.keywords:
+        return getters.get(node.func.id)
+
+
+def _needs_input_order(expressions, getters):
+    """Earlier stores can affect a direct call, tracked getter or unpacked generator."""
+    stack = list(expressions)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Call) and (isinstance(node.func, ast.Lambda)
+                                          or (getters and _getter_body(node, getters))):
+            return True
+        if isinstance(node, ast.Starred) and isinstance(node.value, ast.GeneratorExp):
+            return True
+        if isinstance(node, ast.GeneratorExp):
+            stack.append(node.generators[0].iter)
+        else:
+            stack.extend(ast.iter_child_nodes(node.args if isinstance(node, ast.Lambda) else node))
+    return False
+
+
+def _unpack_after_keywords(call):
+    """A sole starred generator is consumed at the call, after keyword evaluation."""
+    if call.keywords and len(call.args) == 1:
+        arg = call.args[0]
+        if isinstance(arg, ast.Starred) and isinstance(arg.value, ast.GeneratorExp):
+            return arg.value
+    return None
+
+
+def _empty_literal(node):
+    # Unpacking can yield any number of items, including none.
+    if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+        return not node.value
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return not node.elts
+    return isinstance(node, ast.Dict) and not node.keys
+
+
+def _nonempty_literal(node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+        return bool(node.value)
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return any(not isinstance(item, ast.Starred) for item in node.elts)
+    return isinstance(node, ast.Dict) and any(key is not None for key in node.keys)
+
+
+def _module_nodes(statements, nested, getters, *, inputs=False, guarded=False):
+    """Classify once so traversal and ordered scanning use the same live bindings."""
     stack = list(reversed(statements))
     while stack:
         node = stack.pop()
+        if guarded and isinstance(node, ast.expr):
+            yield "guarded", node
+            continue
+        if isinstance(node, ast.NamedExpr):
+            # Read the old value before replacing it in an immediate input.
+            if inputs:
+                yield from _module_nodes([node.value], nested, getters, inputs=True)
+                yield "input_store", node
+            else:
+                stack.append(node.value)
+            continue
+        if isinstance(node, ast.Starred) and isinstance(node.value, ast.GeneratorExp):
+            # Direct unpacking consumes the generator here, even outside a call.
+            yield "comprehension", node.value
+            continue
         if isinstance(node, ast.GeneratorExp):
             # The outermost iterable is evaluated when the generator is created.
             first, *rest = node.generators
             stack.append(first.iter)
             nested.extend([node.elt, first.target, *first.ifs, *rest])
             continue
-        if isinstance(node, ast.ClassDef):
-            # Evaluate the header in the enclosing scope before entering the class.
-            header = [*node.decorator_list, *getattr(node, "type_params", ()), *node.bases, *node.keywords]
-            yield from _module_nodes(header, nested)
-            yield node
-            continue
-        yield node
-        if isinstance(node, (ast.Import, ast.ImportFrom, *_EAGER_COMPREHENSIONS)):
+        kind = _node_kind(node, getters)
+        yield kind, node
+        if kind != "use":
             continue
         children = list(ast.iter_child_nodes(node))
+        if isinstance(node, ast.arguments):
+            # Defaults precede annotations, with positional defaults evaluated first.
+            defaults = [*node.defaults, *(x for x in node.kw_defaults if x is not None)]
+            if not inputs and _needs_input_order(defaults, getters):
+                # A later immediate call sees assignments made in earlier defaults.
+                yield from _module_nodes(defaults, nested, getters, inputs=True, guarded=guarded)
+                defaults = []
+            children = [*defaults, *(arg for arg in children if isinstance(arg, ast.arg))]
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            # Ordinary assignments evaluate the RHS before targets. AugAssign reads its target first.
+            children = [node.value, *(child for child in children if child is not node.value)]
+        elif isinstance(node, ast.Dict):
+            # Even outside a call, a later key can rebind a name read by an earlier value.
+            children = [item for pair in zip(node.keys, node.values) for item in pair if item is not None]
         if isinstance(node, (*FUNCTION_NODES, ast.Lambda)):
             # Defaults and decorators are evaluated at the definition.
             body = [node.body] if isinstance(node, ast.Lambda) else node.body
             nested.extend(body)
-            skipped = set(body)
+            decorators = getattr(node, "decorator_list", ())
+            skipped = set(body).union(decorators)
+            # Track earlier writes within the decorator containing the call.
+            for decorator in decorators:
+                yield from _module_nodes([decorator], nested, getters, guarded=guarded,
+                                         inputs=inputs or _needs_input_order([decorator], getters))
             children = [child for child in children if child not in skipped]
         stack.extend(reversed(children))
+
+
+def _filter_rejects(condition):
+    """A false conjunct also rejects the item after an unknown prefix."""
+    return _literal_bool(condition) is False or (
+        isinstance(condition, ast.BoolOp) and isinstance(condition.op, ast.And)
+        and any(_literal_bool(part) is False for part in condition.values))
+
+
+def _getter_comprehension_nodes(comp, local):
+    """Yield possible escaping references with the locals visible at each step."""
+    for clause in comp.generators:
+        yield clause.iter, local
+        if not clause.is_async and _empty_literal(clause.iter):
+            return
+        local = local.union(t.id for t in _assignment_targets([clause.target]) if isinstance(t, ast.Name))
+        for test in clause.ifs:
+            yield test, local
+            if _filter_rejects(test):
+                return
+    if isinstance(comp, ast.DictComp):
+        yield comp.key, local
+        yield comp.value, local
+    else:
+        yield comp.elt, local
+
+
+def _single_assignment(stmt):
+    match stmt:
+        case ast.Assign(targets=[ast.Name(id=name)]) | ast.AnnAssign(target=ast.Name(id=name)):
+            return name, stmt.value
+    return None, None
+
+
+def _class_header(cls):
+    return [*cls.decorator_list, *getattr(cls, "type_params", ()), *cls.bases, *cls.keywords]
+
+
+def _same_getter(name, value, getters):
+    return name in getters and isinstance(value, ast.Name) and value.id == name
+
+
+def _remember_getter(node, getters, referenced, hidden):
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in hidden:
+        if node.id in getters:
+            referenced.add(getters[node.id])
+
+
+def _track_getter_references(stmt, getters, referenced, replace, class_locals=None):
+    """Keep possible escapes separate from changes to the module binding."""
+    track_stores = False
+
+    if getters:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            if class_locals is not None:
+                return False  # Class globals are handled by update_class_binding.
+            for item in stmt.names:
+                if item.name == "*":
+                    getters.clear()
+                else:
+                    replace(item.asname or item.name.partition(".")[0])
+        else:
+            # Check for escaping references even in an otherwise unrelated
+            # statement. Only the ordered scan knows which := stores ran.
+            watched = getters.keys() | {body.id for body in getters.values()}
+            stack = [(stmt, class_locals if class_locals is not None else frozenset())]
+            while stack:
+                node, local = stack.pop()
+                # A direct call consumes the getter without passing it on.
+                # Only the ordered scan knows which binding the call sees.
+                if _getter_body(node, getters) is not None:
+                    continue
+                if isinstance(node, ast.Lambda):
+                    children = [node.args]
+                elif isinstance(node, ast.ClassDef):
+                    # The ordered class scan visits each statement with its current locals.
+                    children = _class_header(node)
+                elif isinstance(node, FUNCTION_NODES):
+                    children = [node.args, *node.decorator_list]
+                    if node.returns:
+                        children.append(node.returns)
+                elif isinstance(node, ast.IfExp):
+                    truth = _literal_bool(node.test)
+                    children = [node.test]
+                    if truth is not False:
+                        children.append(node.body)
+                    if truth is not True:
+                        children.append(node.orelse)
+                elif isinstance(node, ast.BoolOp):
+                    # Only a reachable reference can let the getter escape.
+                    always, optional = _bool_operands(node)
+                    children = always + optional
+                elif isinstance(node, ast.GeneratorExp):
+                    # Creation only evaluates the first iterable. Direct unpacking consumes it.
+                    children = [node.generators[0].iter]
+                elif isinstance(node, ast.Starred) and isinstance(node.value, ast.GeneratorExp):
+                    stack.extend(_getter_comprehension_nodes(node.value, local))
+                    continue
+                elif isinstance(node, _EAGER_COMPREHENSIONS):
+                    stack.extend(_getter_comprehension_nodes(node, local))
+                    continue
+                else:
+                    _remember_getter(node, getters, referenced, local)
+                    if isinstance(node, ast.NamedExpr) and node.target.id in watched:
+                        track_stores = True
+                    children = ast.iter_child_nodes(node)
+                stack.extend((child, local) for child in children)
+            if class_locals is not None:
+                return False
+            if isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
+                getters.pop(stmt.target.id, None)
+    return track_stores
+
+
+def _record_getter(name, value, getters, shadowed):
+    match value:
+        case ast.Lambda(args=args, body=ast.Name() as body):
+            if not any(ast.iter_child_nodes(args)):
+                getters[name] = body
+            elif any(isinstance(arg, ast.arg) and arg.arg == body.id for arg in ast.iter_child_nodes(args)):
+                shadowed.add(body)
 
 
 def _calls_to_targets(tree, path, targets):
@@ -377,40 +630,203 @@ def _calls_to_targets(tree, path, targets):
     package = _package_of(path)
     module_aliases, module_names = {}, {}
     loaded = set()  # Imported target paths survive rebinding of the local package name.
-    nested = []
-    scopes = []  # Module and active class views, each with its own local shadows.
+    nested = defaultdict(list)  # Deferred bodies grouped by captured lambda locals.
+    module_getters = {}
+    referenced_getters = set()
+    shadowed_getters = set()
+    lambda_scopes = [frozenset()]
+    iteration_scopes = [set()]
+    scopes = []  # Module and active class views, with local shadows and global declarations.
 
-    def scan(statements, aliases, names, *, in_class=False):
-        for kind, nodes in groupby(_module_nodes(statements, nested), _node_kind):
-            if kind == "import":
+    def copy_bindings(bindings, *, skip_class=False):
+        """Fork imports and tracked getters together on a private evaluation path."""
+        aliases, names, getters = bindings
+        if not skip_class:
+            return aliases.copy(), names.copy(), getters.copy()
+        # Nested expressions skip class locals. A declared global may already
+        # have changed on this path before the branches rejoin.
+        outer_aliases, outer_names = module_aliases.copy(), module_names.copy()
+        _, _, _, declared = scopes[-1]
+        for name in declared:
+            _copy_binding(name, aliases, names, outer_aliases, outer_names)
+        return outer_aliases, outer_names, getters.copy()
+
+    def scan(statements, bindings, *, in_class=False, inputs=False, on_store=None, guarded=False):
+        aliases, names, getters = bindings
+
+        def store(name):
+            _hide(name, aliases, names)
+            # A later read on this path sees the write even if the whole path
+            # can be skipped. Only on_store propagates definite writes outward.
+            if getters is not module_getters:
+                getters.pop(name, None)
+            if on_store:
+                on_store(name)
+
+        # Earlier siblings can bind names before a call or unpacking. Do not look
+        # through a deferred function body or combine separate guarded paths.
+        if not inputs and not guarded:
+            expressions = (node for node in statements
+                           if isinstance(node, (ast.expr, ast.Expr, ast.Assign, ast.AnnAssign, ast.AugAssign)))
+            inputs = _needs_input_order(expressions, getters)
+        captured = lambda_scopes[-1]
+        immediate = _module_nodes(statements, nested[captured], getters, inputs=inputs, guarded=guarded)
+        for kind, group in groupby(immediate, key=lambda item: item[0]):
+            nodes = (node for _, node in group)
+            if kind == "guarded":
+                # Calls within a single expression share writes. The statement may be skipped.
+                for expr in nodes:
+                    yield from scan([expr], copy_bindings(bindings), in_class=in_class)
+            elif kind == "getter":
+                # Resolve the call after earlier stores, even if groupby looked ahead.
+                # Caller locals can hide the getter, but never its module-level source.
+                hidden = captured | iteration_scopes[-1]
+                if in_class:
+                    hidden = hidden | scopes[-1][2]
+                for call in nodes:
+                    body = getters.get(call.func.id)
+                    if body is not None and call.func.id not in hidden:
+                        source = (module_aliases, module_names) if body.id in hidden else (aliases, names)
+                        yield from _uses([body], targets, *source, loaded)
+            elif kind == "import":
                 _bind_imports(nodes, package, targets, aliases, names, rebind=in_class)
+            elif kind == "assignment":
+                for stmt in nodes:
+                    if guarded:
+                        # Earlier targets can hide a getter on this path only.
+                        # Keep its deferred body available if the assignment is skipped.
+                        yield from scan([stmt], copy_bindings(bindings), in_class=in_class)
+                        continue
+                    # Evaluate the RHS once, then bind each unpacked target before the next.
+                    yield from scan([stmt.value], bindings, in_class=in_class,
+                                    inputs=True, on_store=on_store)
+                    for target in _assignment_targets(stmt.targets):
+                        if isinstance(target, ast.Name):
+                            store(target.id)
+                        else:
+                            yield from scan([target], bindings, in_class=in_class,
+                                            inputs=True, on_store=on_store)
+            elif kind == "input_store":
+                for expr in nodes:
+                    name = expr.target.id
+                    # Reassigning a tracked getter to itself preserves its identity.
+                    if _same_getter(name, expr.value, getters):
+                        continue
+                    store(name)
+            elif kind == "conditional":
+                for expr in nodes:
+                    if isinstance(expr, ast.IfExp):
+                        yield from scan([expr.test], bindings, in_class=in_class,
+                                        inputs=inputs, on_store=on_store)
+                        literal = _literal_bool(expr.test)
+                        if literal is not None:
+                            arm = expr.body if literal else expr.orelse
+                            yield from scan([arm], bindings, in_class=in_class,
+                                            inputs=inputs, on_store=on_store)
+                            continue
+                        # Only writes common to both alternatives survive the expression.
+                        yes, no = set(), set()
+                        for part, writes in ((expr.body, yes), (expr.orelse, no)):
+                            yield from scan([part], copy_bindings(bindings), in_class=in_class,
+                                            inputs=inputs, on_store=writes.add)
+                        for name in yes & no:
+                            store(name)
+                        continue
+                    if isinstance(expr, ast.BoolOp):
+                        always, optional = _bool_operands(expr)
+                    else:
+                        always, optional = [expr.left, expr.comparators[0]], expr.comparators[1:]
+                    yield from scan(always, bindings, in_class=in_class, inputs=inputs, on_store=on_store)
+                    # Reaching a later operand implies that every earlier one ran.
+                    # The whole tail can be skipped, so keep its stores on one private copy.
+                    yield from scan(optional, copy_bindings(bindings), in_class=in_class, inputs=inputs)
+            elif kind == "call_inputs":
+                for call in nodes:
+                    func = call.func
+                    is_lambda = isinstance(func, ast.Lambda)
+                    if not is_lambda:
+                        yield from _uses([call], targets, aliases, names, loaded)
+                    # With other positional arguments, unpacking happens while
+                    # building the argument list. A lone *gen first creates its
+                    # iterator, then keywords run before the rest of the generator.
+                    gen = _unpack_after_keywords(call)
+                    positional = [gen.generators[0].iter] if gen else call.args
+                    callee = func.args if is_lambda else func
+                    yield from scan([callee, *positional, *call.keywords], bindings,
+                                    in_class=in_class, inputs=True, on_store=on_store)
+                    if gen:
+                        yield from scan_comprehension(gen, copy_bindings(bindings, skip_class=in_class),
+                                                      on_store=store)
+                    if not is_lambda:
+                        continue
+                    bound, is_generator = _lambda_scope(func)
+                    if is_generator:
+                        nested[captured | bound].append(func.body)
+                        continue
+                    local = copy_bindings(bindings, skip_class=in_class)
+                    for name in bound:
+                        _hide(name, *local[:2])
+                    lambda_scopes.append(captured | bound)
+                    # Returning a getter can let it escape just like saving the name directly.
+                    _remember_getter(func.body, getters, referenced_getters, lambda_scopes[-1] | iteration_scopes[-1])
+                    yield from scan([func.body], local, inputs=True)
+                    lambda_scopes.pop()
             elif kind == "comprehension":
                 for comp in nodes:
                     # Only the first iterable sees the surrounding class namespace.
-                    yield from scan([comp.generators[0].iter], aliases, names, in_class=in_class)
-                    outer = (module_aliases, module_names) if in_class else (aliases, names)
-                    yield from scan_comprehension(comp, *outer)
+                    yield from scan([comp.generators[0].iter], bindings, in_class=in_class,
+                                    inputs=inputs, on_store=on_store)
+                    yield from scan_comprehension(comp, copy_bindings(bindings, skip_class=in_class),
+                                                  on_store=store if inputs or isinstance(comp, ast.GeneratorExp) else None)
             elif kind == "class":
                 for cls in nodes:
-                    yield from _uses([cls], targets, aliases, names, loaded)  # decorators
-                    yield from scan_body(cls.body, in_class=True)
+                    # Header expressions share the enclosing scope, but a skipped
+                    # class must not overwrite bindings outside that path.
+                    header = _class_header(cls)
+                    outer = copy_bindings(bindings) if guarded else bindings
+                    yield from scan(header, outer, in_class=in_class,
+                                    inputs=inputs or _needs_input_order(header, getters),
+                                    on_store=None if guarded else on_store)
+                    yield from _uses([cls], targets, *outer[:2], loaded)  # decorators
+                    yield from scan_body(cls.body, in_class=True, guarded=guarded)
             else:
                 yield from _uses(nodes, targets, aliases, names, loaded)
 
-    def scan_comprehension(comp, outer_aliases, outer_names):
-        aliases, names = outer_aliases.copy(), outer_names.copy()
+    def scan_comprehension(comp, bindings, *, on_store):
+        iteration_scopes.append(iteration_scopes[-1].copy())
+        yield from scan_clauses(comp, bindings, on_store=on_store)
+        iteration_scopes.pop()
+
+    def scan_clauses(comp, bindings, *, on_store):
+        aliases, names, _ = bindings
+        inputs = on_store is not None
         for index, clause in enumerate(comp.generators):
             if index:
-                yield from scan([clause.iter], aliases, names)
+                yield from scan([clause.iter], bindings)
+            # In a direct call's inputs or body, only the iterable runs for an empty clause.
+            if (inputs or len(lambda_scopes) > 1) and not clause.is_async and _empty_literal(clause.iter):
+                return
             # Each target shadows imports for its filters, subsequent clauses and result.
             for target in ast.walk(clause.target):
                 if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store):
+                    iteration_scopes[-1].add(target.id)
                     _hide(target.id, aliases, names)
-            yield from scan([clause.target, *clause.ifs], aliases, names)
+            yield from scan([clause.target], bindings)
+            # A nonempty iterable guarantees its first filter, even when that
+            # filter rejects every item. Later stores may only affect this path.
+            if clause.is_async or not _nonempty_literal(clause.iter):
+                on_store = None
+            for condition in clause.ifs:
+                yield from scan([condition], bindings, inputs=inputs, on_store=on_store)
+                if inputs and _filter_rejects(condition):
+                    return
+                if _literal_bool(condition) is not True:
+                    on_store = None
         result = [comp.key, comp.value] if isinstance(comp, ast.DictComp) else [comp.elt]
-        yield from scan(result, aliases, names)
+        yield from scan(result, bindings, inputs=inputs, on_store=on_store)
 
-    def scan_body(statements, *, in_class=False):
+    def scan_body(statements, *, in_class=False, guarded=False):
+        getters = module_getters
         # Nested classes look up globals, not enclosing class attributes.
         aliases, names = module_aliases, module_names
         if in_class:
@@ -418,12 +834,14 @@ def _calls_to_targets(tree, path, targets):
         # Only declarations in this class apply here, never those in its methods.
         declared = set()
         local = set()
-        scopes.append((aliases, names, local))
+        scopes.append((aliases, names, local, declared))
 
         def update_class_binding(name, *, deleted=False):
             if name in declared:
+                if not guarded:
+                    replace_getter(name)
                 # Global writes change the fallback of every enclosing class.
-                for outer_aliases, outer_names, shadows in scopes[:-1]:
+                for outer_aliases, outer_names, shadows, _ in scopes[:-1]:
                     if name not in shadows:
                         _copy_binding(name, aliases, names, outer_aliases, outer_names)
             elif deleted:
@@ -432,7 +850,21 @@ def _calls_to_targets(tree, path, targets):
             else:
                 local.add(name)
 
+        def replace_getter(name):
+            body = getters.pop(name, None)
+            if body is not None and body not in referenced_getters:
+                shadowed_getters.add(body)
+
         for stmt in statements:
+            # Only definite writes reach the enclosing scope. Reuse the same
+            # evaluation order for getter replacements and source bindings.
+            direct = isinstance(stmt, (ast.Expr, ast.Assign, ast.AugAssign, ast.AnnAssign, ast.ClassDef, *FUNCTION_NODES))
+            assigned, value = _single_assignment(stmt) if not in_class else (None, None)
+            if isinstance(stmt, ast.Assign) and _same_getter(assigned, value, getters):
+                # A plain self-assignment neither replaces the getter nor saves another reference.
+                continue
+            track_stores = _track_getter_references(
+                stmt, getters, referenced_getters, replace_getter, local if in_class else None)
             if in_class and isinstance(stmt, ast.Global):
                 declared.update(stmt.names)
                 continue
@@ -442,7 +874,15 @@ def _calls_to_targets(tree, path, targets):
                     for item in stmt.names:
                         update_class_binding(item.asname or item.name.partition(".")[0])
                 continue
-            yield from scan([stmt], aliases, names, in_class=in_class)
+            ordered_assignment = _ordered_assignment(stmt, getters)
+            notify = replace_getter if track_stores or ordered_assignment else None
+            if in_class:
+                notify = update_class_binding
+            yield from scan([stmt], (aliases, names, getters), in_class=in_class, guarded=guarded or not direct,
+                            inputs=track_stores, on_store=notify)
+            if ordered_assignment:
+                # Already bound in order, on a private copy if this statement could be skipped.
+                continue
             # Evaluate the RHS and definition defaults before hiding the old name.
             if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.Delete)):
                 bound = _assigned_names(stmt)
@@ -456,23 +896,49 @@ def _calls_to_targets(tree, path, targets):
                 _hide(name, aliases, names)
                 if in_class:
                     update_class_binding(name, deleted=isinstance(stmt, ast.Delete))
+                else:
+                    replace_getter(name)
+            if assigned is not None:
+                _record_getter(assigned, value, getters, shadowed_getters)
         scopes.pop()
 
     yield from scan_body(tree.body)
-    if nested:
+    if ordinary := nested.pop(frozenset(), []):
         # Use final module bindings plus the existing approximation for local
         # imports in deferred bodies. Class imports are not globals for methods.
-        bodies = ast.Module(body=nested, type_ignores=[])
+        bodies = ast.Module(body=[node for node in ordinary if node not in shadowed_getters], type_ignores=[])
         _bind_imports(ast.walk(bodies), package, targets, module_aliases, module_names)
         yield from _uses(ast.walk(bodies), targets, module_aliases, module_names, loaded)
 
+    # A deferred expression still sees final globals, except for captured lambda locals.
+    for captured, expressions in nested.items():
+        if not expressions:
+            continue
+        aliases, names = module_aliases.copy(), module_names.copy()
+        for name in captured:
+            _hide(name, aliases, names)
+        for expr in expressions:
+            yield from _uses(ast.walk(expr), targets, aliases, names, loaded)
 
-def _node_kind(node):
+
+def _ordered_assignment(node, getters):
+    return isinstance(node, ast.Assign) and _needs_input_order(node.targets, getters)
+
+
+def _node_kind(node, getters):
     if isinstance(node, (ast.Import, ast.ImportFrom)):
         return "import"
     if isinstance(node, ast.ClassDef):
         return "class"
-    if isinstance(node, _EAGER_COMPREHENSIONS):
+    if _ordered_assignment(node, getters):
+        return "assignment"
+    if getters and _getter_body(node, getters) is not None:
+        return "getter"
+    if isinstance(node, (ast.BoolOp, ast.IfExp)) or (isinstance(node, ast.Compare) and len(node.ops) > 1):
+        return "conditional"
+    if isinstance(node, ast.Call) and (isinstance(node.func, ast.Lambda) or _unpack_after_keywords(node)):
+        return "call_inputs"
+    if isinstance(node, (*_EAGER_COMPREHENSIONS, ast.GeneratorExp)):
         return "comprehension"
     return "use"
 
