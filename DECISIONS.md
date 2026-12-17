@@ -323,3 +323,13 @@ For example, a non-author teammate could rerun the agent's test on the current h
 **Queue at handoff** — Main was `be384a5`, with 1,305 tests passing in the [main CI run](https://github.com/wonlin91/FourMuskteersOfTseng/actions/runs/49755476645). [#62](https://github.com/wonlin91/FourMuskteersOfTseng/pull/62), the handoff record, was the only open PR. Its draft had passed pytest and reconcile, and the DECISIONS.md owner check awaited LiLOUIS0803. No issues were open in the baseline check. The two-person README installation check remains a separate activity.
 
 **Scope** — The transfer changes who holds the steward role. R6 still requires teammates to make their own review decisions, and R8 requires separate, explicit authorization for any delegated approval or merge. Record FatFang's work during the turn as it occurs.
+
+## 2026-12-17 — Follow up with a person who had the problem
+
+**What** — Add a before/after text interview with a person outside the team who had the problem (P3), using a screenshot of a real ChangeSignal card. Publish the method and coded results of the outside-review comparison (`docs/evaluation/outside-review/`) and of the follow-up (`docs/evaluation/interview-followup/`). Public records use codes only.
+
+**Why** — The outside review sent the request to the right reviewer in both conditions, so it could not test whether a change reaches the affected owner. The report also cited results that readers could not check in the repository.
+
+**Alternative rejected** — No further evaluation; report the outside review alone.
+
+**Led by** — wonlin91.

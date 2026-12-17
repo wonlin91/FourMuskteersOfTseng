@@ -1,54 +1,103 @@
-# Follow-up with people who experienced the problem
+# Outside review: with and without a rule-based impact card
+
+This folder holds the method and coded results of the outside-review comparison cited in the
+CP3 report (Evaluation section, page 5).
+
+- [results.md](results.md): decisions and reasons, English and Traditional Chinese
+- [results.csv](results.csv): the same data in machine-readable form
 
 
 
-## Why this follow-up
+## Question
 
-The outside-review comparison (`docs/evaluation/outside-review/`) delivered the review request to the right
-reviewer in both conditions, so it could not test the problem ChangeSignal targets: a change that never
-reaches the affected owner. This follow-up asks people who had that problem to describe it and to react to a
-real ChangeSignal card.
+When a teammate changes code that another member's module depends on, does a rule-based
+ChangeSignal impact card help the module owner notice the downstream risk before approving?
 
 ## Participants
 
-| Code | Who | Role in their own incident | Relation to earlier records |
-|---|---|---|---|
-| P3 | Member of a 3-person research pipeline | Author: changed candidate ordering and shared pre-processing without telling the downstream owner | **New participant.** Not CP1 interviewee B, who owned scoring and was the affected owner |
+Two reviewers from outside Group 10, coded **S1** and **S2**. Neither reviewer is a team member.
 
-Both participants are outside Group 10. Both agreed in writing that their anonymised replies may be used
-in the course report and published in this public repository.
 
-## Method
+## Tasks
 
-- **Format:** asynchronous text interview over a messaging app, 17 December 2026. The interviewer was
-  wonlin91. No session was observed, so we cannot tell how participants read the card.
-- **Part 1 (before):** participants described their own incident in their own words: what changed, how it
-  was found, how long it took to find and to fix.
-- **Part 2 (after):** participants view a screenshot of a real ChangeSignal card,
-  [card-pr10.png](card-pr10.png), from the public demo
-  [PR #10](https://github.com/LiLOUIS0803/changesignal-demo/pull/10). The card names the affected `scoring`
-  module and `pipeline/scoring.py:18`, explains the risk, and shows that the owner was requested
-  automatically. A Codex bot review further down that page states the bug directly; it was cropped out of the
-  screenshot. Participants then answered: which module and person the change affects and where they saw
-  it (Q3); whether their past incident would have been found earlier (Q4); what did not help or was unclear
-  (Q5).
-- **Card scenario:** the card comes from an image pipeline. It matches P3's incident closely. A's incident was
-  a front-end and API change; ChangeSignal's caller analysis covers Python only, so for A the card shows the
-  kind of information the tool gives, not their own case.
+Each round used one change to an image pipeline that selects an object by similarity score. Each
+change contained a deliberate error that let the existing tests pass while the pipeline could select
+the wrong object.
+
+| Round | Change under review | Deliberate error (as identified by the reviewers) |
+|---|---|---|
+| 1 | Cropping of candidate boxes | Crops ignored the box origin, so boxes of the same size could read the same pixels |
+| 2 | Rescaling of candidate boxes before scoring | Candidates were rescaled but the query was not, so scores were compared on different scales |
+
+## Design
+
+Both reviewers reviewed the **same change** in each round. Round 2 used a **different change** and
+**swapped the conditions**, so each reviewer saw one change with the card and one without.
+
+| Round | S1 | S2 |
+|---|---|---|
+| 1 | Plain PR (no card) | Rule-based card |
+| 2 | Rule-based card | Plain PR (no card) |
+
+**Plain PR:** the reviewer saw the GitHub pull request (description and diff) only.
+
+**Rule-based card:** the reviewer also saw a ChangeSignal impact card listing the affected modules,
+their owners and possible downstream callers. The study repositories did not run GitHub Actions. For
+each card round, the host read the verified GitHub PR and produced the card with the fixed
+ChangeSignal runner and **no model key**, so the card contained rule-based output only and no AI
+summary.
+
+## Procedure
+
+1. The reviewer received a review request on a live GitHub PR.
+2. The reviewer decided whether to approve or request changes, and explained why. Reviewers could
+   open the code and related files as they normally would.
+3. Agents relayed the materials to the reviewer and, where the reviewer explicitly authorised it,
+   submitted the reviewer's decision as a formal GitHub review. Agents did not make or change any
+   decision.
+4. After all responses were collected, the results were organised by each reviewer's final decision
+   and stated reason.
+
+## Outcome measure
+
+A **catch** is a decision to request changes together with a reason that identifies the downstream
+risk. The reviewer's decision is counted separately from whether it was submitted to GitHub.
+
 
 ## Results
 
-| Code | Before (own incident, Part 1) | After (Q3–Q4) | Concerns (Q5) | Status |
-|---|---|---|---|---|
-| P3 | Changed ordering and pre-processing, checked only their own lines and pushed. The downstream score array no longer matched the box order. No error was raised; about 1 day to trace, 1–2 times a week during integration. | Expects the PR page to show which downstream module and person are affected, so the downstream owner would ask before merge. | The summary may miss implicit contracts such as "boxes and scores share the same order"; frequent changes during integration could cause notification fatigue. | **Q3–Q5 answered before seeing the tool; own experience not yet confirmed** |
+All four decisions requested changes: two with the rule-based card and two without it. Three
+decisions were submitted as formal GitHub reviews. The fourth (round 2, S2) was confirmed privately
+after its PR closed and was not submitted to GitHub. One reviewer with the card (round 1, S2)
+reported using the card to locate a downstream caller.
 
-Full replies: [A-responses.md](A-responses.md), [P3-responses.md](P3-responses.md).
+| Condition | Decisions | Catches |
+|---|---|---|
+| Rule-based card | 2 | 2 |
+| Plain PR | 2 | 2 |
 
-## What this supports and what it does not
+See [results.md](results.md) for each decision and its reason.
 
-- **Supports:** people outside the team describe the problem from both sides, the author who did not know who was affected (P3). Both describe silent breakage found late, with hours to
-  a day of rework.
-- **Does not yet support:** that ChangeSignal reduced the problem. Until questions 3–5 are re-answered after
-  viewing the card, the "after" column records what participants expect, based on our description.
-- **Limitations:** one participants, self-reported, no observation, no baseline task. Participant is
-  person who had the problem, so they may be more positive than a typical user.
+## Interpretation and limitations
+
+Reviewers identified the downstream risk in **both conditions**. This comparison **cannot establish
+that the card improves detection**:
+
+- **Ceiling:** every decision caught the error, so the catch measure could not show a difference
+  between conditions.
+- **Sample size:** two reviewers, four decisions.
+- **Different tasks:** the two rounds used different changes, so conditions are not compared on the
+  same task within a reviewer.
+- **Unequal access:** in round 2, S1 (card condition) received HTTP 403 when opening related files
+  and could not verify the scoring formula.
+- **Agent relay:** agents passed materials between the host and the reviewers, which differs from
+  receiving a review request directly in GitHub.
+- **Scope:** only the rule-based card was compared. The AI summary, automated reviewer invitations
+  and merge blocking were not part of this comparison.
+
+## How participants are identified
+
+Public records use codes (S1, S2) only. They contain no names, GitHub accounts, or links to the
+study PRs and reviews, so a code cannot be matched to a person from this folder. The study PRs
+themselves are in public repositories, so this record does not claim full anonymity.
+

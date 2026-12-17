@@ -1,16 +1,12 @@
 # Participant P3: replies
 
-Asynchronous text interview, 17 December 2026. Interviewer: wonlin91. Verbatim, in Chinese, as received.
-See [README.md](README.md) for the method and status.
-
-P3 is a new participant, not CP1 interviewee B. The message sent to P3 was the one drafted for interviewee B,
-which thanked them for an earlier interview and described B's scenario.
+Asynchronous text interview, 17 December 2026, run by a team member. Replies are in Chinese, as received.
+P3 answered questions 3–5 after viewing [card-pr10.png](card-pr10.png). See [README.md](README.md) for the
+method and results.
 
 ## Consent
 
 > (1) 用代號寫進課程報告：可以！ (2) 匿名紀錄放在公開的 GitHub repo 上：可以！
-
-
 
 ### Part 1: the past incident
 
@@ -22,7 +18,7 @@ which thanked them for an earlier interview and described B's scenario.
 
 > 最麻煩的是這種錯完全沒有 error，陣列長度也都一樣，只是最後選錯物件。是最後把結果視覺化後覺得很怪，搞了快一天從頭 run 一次 workflow 才找到。而且類似問題在整合期間還蠻常出現的。
 
-### Part 2: the tool
+### Part 2: the tool (after viewing the card)
 
 **3. 看完之後，你覺得這個改動有沒有問題？會影響到哪段程式、哪個人？你是從頁面哪裡看出來的？**
 
