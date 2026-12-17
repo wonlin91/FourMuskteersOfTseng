@@ -26,7 +26,7 @@ The [protocol](user-testing/session2-protocol.md) is a plan for a facilitated ex
 | E4 | Internal controlled trial: reason vs. empty description | team role-play, one account | 2026-11-29 | No | [Internal technical rehearsal](user-testing/internal-20261129-roleplay.md) |
 | E5 | Merge-day fresh clone of `main` | run by Claude Code for 李秉倫 | 2026-11-29 | No | `docs/merge_day.md` |
 | E6 | Outside review: card vs. plain PR, 2 reviewers × 2 rounds | S1, S2 (outside the team) | 2026-12 (CP3) | **Yes** (comparison, not observed) | [outside-review/](evaluation/outside-review/README.md) |
-| E7 | Follow-up interview with a person who had the problem, before/after viewing a real card | P3 (outside the team) | 2026-12-17 | **Yes** (text interview, not observed) | [interview-followup/](evaluation/interview-followup/README.md) |
+| E7 | Follow-up interview with a person who had the problem, before/after viewing a real card | Tester (outside the team) | 2026-12-17 | **Yes** (text interview, not observed) | [interview-followup/](evaluation/interview-followup/README.md) |
 
 ### E1 — Internal workflow demonstration
 - The team used an example change to compare the automated explanation with the code, the workflow result and the owner decision.
@@ -71,6 +71,8 @@ Model `claude-opus-5-5`, rule-based checks (DECISIONS.md "Prompt test cases and 
 
 This is the required fail → fix → rerun cycle. It is one run per prompt version, so it is not a reliability rate.
 
+**Final version (CP3):** neither `changesignal/prompts/` nor `changesignal/card/ai_draft.py` (model `claude-opus-5-5`) has changed since `33c3653`, so the 13/13 run is the result for the prompt and model on the final version. Later card changes (#52, #57) only affect how the reply is rendered and are covered by the unit tests in CI.
+
 ### E4 — Internal controlled trial (2026-11-29)
 **Setup:**
 - Team members compared two example changes and checked the bot response to each description.
@@ -96,8 +98,8 @@ This is the required fail → fix → rerun cycle. It is one run per prompt vers
 - Details: [results](evaluation/outside-review/results.md).
 
 ### E7 — Follow-up with a person who had the problem (CP3)
-- **Before:** P3 changed shared pre-processing without telling the downstream owner. No error was raised; the mismatch was found only after visualising results and took almost a day to trace.
-- **After viewing a real card:** P3 judged that the incident would probably have been found earlier, because the card lists the modules that may be affected. This is P3's own judgement, not a measured outcome. Concern: frequent PRs could make notifications noisy.
+- **Before:** Tester changed shared pre-processing without telling the downstream owner. No error was raised; the mismatch was found only after visualising results and took almost a day to trace.
+- **After viewing a real card:** Tester judged that the incident would probably have been found earlier, because the card lists the modules that may be affected. This is Tester's own judgement, not a measured outcome. Concern: frequent PRs could make notifications noisy.
 - **Limits:** one participant, self-reported, not observed, no baseline task.
 - Details: [README](evaluation/interview-followup/README.md).
 
@@ -107,7 +109,7 @@ This is the required fail → fix → rerun cycle. It is one run per prompt vers
 |---|---|---|---|
 | Owner awareness before merge | Owners review ≥ 90% of cross-module changes before merge | E1: 1/1, but the owner was a team member who knew the break. E6: the request reached the right reviewer in both conditions, so the card made no difference here | Not shown |
 | Escaped breaks | Seeded break caught before merge in ≥ 5 of 6 pairs, clearly more than baseline | E6: caught in 4/4 decisions, 2/2 with the card and 2/2 without. Tests stayed green in E1 and E4, so tests alone would not catch it. | Met with the card, but no difference from baseline (2 reviewers, not 6 pairs) |
-| Time to diagnose | Minutes from failing integration to finding the change | E7: P3 reports almost a day without the tool (self-report, one incident). Not measured with the tool | Not measured |
+| Time to diagnose | Minutes from failing integration to finding the change | E7: Tester reports almost a day without the tool (self-report, one incident). Not measured with the tool | Not measured |
 | Card quality | ≥ 70% of cards rated 4–5; < 1 in 5 cards lists a wrong module | E3 covers fixed prompt cases. E4 rehearses the review steps. These checks do not measure whether a new user can identify and fix a risk. | Not tested with users |
 | Author wrote a reason | (CP1 interview metric) | E4: the card told the two cases apart (reason / no reason). E2 showed that, without the AI, unrelated text passed as a reason; fixed in #32. | Internal only |
 
@@ -140,7 +142,6 @@ This is the required fail → fix → rerun cycle. It is one run per prompt vers
 ## 6. Status at CP3
 
 - E6 and E7 were added for CP3 (see §2). Neither shows a measured improvement; E7 is one person's judgement.
-- [ ] Final-version prompt suite with the live model on the demo commit (§E3 shows the 11-24 runs only).
 - [ ] Decide whether the card should mention the author's own downstream code (E4).
 - [ ] Measure tokens and cost per card from the API usage fields.
 - [ ] Re-check open PRs when `modules.yml` changes on `main` (deferred in "Third Codex review of PR #4 (blockers only)").
