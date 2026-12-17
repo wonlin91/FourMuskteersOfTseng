@@ -1,0 +1,5 @@
+reviewer,round,condition,decision,catch,reason_summary,github_review,note
+S1,1,plain,request_changes,yes,"The crop ignored the box origin; boxes of the same size could read the same pixels.",request_changes,"Identified the wrong-object risk"
+S2,1,rule_card,request_changes,yes,"Local coordinates were used on the original image; crops sampled from the upper left.",request_changes,"Used the card to locate a downstream caller"
+S1,2,rule_card,request_changes,yes,"Candidates were rescaled but the query was not; the wrong object could be selected.",request_changes,"HTTP 403 on related files; could not verify the formula"
+S2,2,plain,request_changes,yes,"Candidates and query use different scales; a bright region could be selected.",none,"Confirmed privately after the PR closed; not submitted to GitHub"
