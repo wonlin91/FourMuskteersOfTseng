@@ -1,7 +1,7 @@
-# Participant P3: replies
+# Participant Tester: replies
 
 Asynchronous text interview, 17 December 2026, run by a team member. Replies are in Chinese, as received.
-P3 answered questions 3–5 after viewing [card-pr10.png](card-pr10.png). See [README.md](README.md) for the
+Tester answered questions 3–5 after viewing [card-pr10.png](card-pr10.png). See [README.md](README.md) for the
 method and results.
 
 ## Consent

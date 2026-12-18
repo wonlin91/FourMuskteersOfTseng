@@ -1,6 +1,6 @@
-# ChangeSignal — Interim Evaluation Report (CP2)
+# ChangeSignal — Evaluation Report (CP2, updated for CP3)
 
-2026-11-29 · Group 10 · Lead: 李秉倫; metrics tool: 楊子枋 (`evals/session_metrics.py`, issue #14)
+2026-11-29, updated 2026-12-17 · Group 10 · Lead: 李秉倫; metrics tool: 楊子枋 (`evals/session_metrics.py`, issue #14)
 
 This report distinguishes internal checks, reviews by people outside the team and task-based user tests. The evidence register identifies the source and limits of each entry.
 
@@ -25,6 +25,8 @@ The [protocol](user-testing/session2-protocol.md) is a plan for a facilitated ex
 | E3 | Prompt test suite, 13 cases, live model | yixiang0706, FatFang | 2026-11-24 | No (automated) | `evals/results/20261124-*.md`; PR #26 |
 | E4 | Internal controlled trial: reason vs. empty description | team role-play, one account | 2026-11-29 | No | [Internal technical rehearsal](user-testing/internal-20261129-roleplay.md) |
 | E5 | Merge-day fresh clone of `main` | run by Claude Code for 李秉倫 | 2026-11-29 | No | `docs/merge_day.md` |
+| E6 | Outside review: card vs. plain PR, 2 reviewers × 2 rounds | S1, S2 (outside the team) | 2026-12 (CP3) | **Yes** (comparison, not observed) | [outside-review/](evaluation/outside-review/README.md) |
+| E7 | Follow-up interview with a person who had the problem, before/after viewing a real card | Tester (outside the team) | 2026-12-17 | **Yes** (text interview, not observed) | [interview-followup/](evaluation/interview-followup/README.md) |
 
 ### E1 — Internal workflow demonstration
 - The team used an example change to compare the automated explanation with the code, the workflow result and the owner decision.
@@ -69,6 +71,8 @@ Model `claude-opus-5-5`, rule-based checks (DECISIONS.md "Prompt test cases and 
 
 This is the required fail → fix → rerun cycle. It is one run per prompt version, so it is not a reliability rate.
 
+**Final version (CP3):** neither `changesignal/prompts/` nor `changesignal/card/ai_draft.py` (model `claude-opus-5-5`) has changed since `33c3653`, so the 13/13 run is the result for the prompt and model on the final version. Later card changes (#52, #57) only affect how the reply is rendered and are covered by the unit tests in CI.
+
 ### E4 — Internal controlled trial (2026-11-29)
 **Setup:**
 - Team members compared two example changes and checked the bot response to each description.
@@ -87,20 +91,32 @@ This is the required fail → fix → rerun cycle. It is one run per prompt vers
 - `main`'s ruleset requires 1 approval and the `changesignal/owner-ack` status.
 - Details: `docs/merge_day.md`.
 
+### E6 — Outside review (CP3)
+- Two reviewers outside the team each reviewed the seeded break twice, once with the rule-based card and once as a plain PR, in counterbalanced order.
+- **Result:** all 4 decisions requested changes (card 2/2, plain PR 2/2). The seeded break was found in both conditions, so this comparison **cannot establish that the card improves detection** (ceiling effect).
+- In both conditions the review request already reached the right reviewer, so the comparison did not test the problem ChangeSignal targets: a change that never reaches the affected owner.
+- Details: [results](evaluation/outside-review/results.md).
+
+### E7 — Follow-up with a person who had the problem (CP3)
+- **Before:** Tester changed shared pre-processing without telling the downstream owner. No error was raised; the mismatch was found only after visualising results and took almost a day to trace.
+- **After viewing a real card:** Tester judged that the incident would probably have been found earlier, because the card lists the modules that may be affected. This is Tester's own judgement, not a measured outcome. Concern: frequent PRs could make notifications noisy.
+- **Limits:** one participant, self-reported, not observed, no baseline task.
+- Details: [README](evaluation/interview-followup/README.md).
+
 ## 3. Metrics against CP1 thresholds
 
 | Metric (CP1) | Threshold (CP1) | Evidence | Status |
 |---|---|---|---|
-| Owner awareness before merge | Owners review ≥ 90% of cross-module changes before merge | E1: 1/1, but the owner was a team member who knew the break | Not tested with users |
-| Escaped breaks | Seeded break caught before merge in ≥ 5 of 6 pairs, clearly more than baseline | E1: not merged, changes requested. E4: no owner decision. Tests stayed green in both, so tests alone would not catch it. No baseline. | Not tested with users |
-| Time to diagnose | Minutes from failing integration to finding the change | Not measured | Not tested |
+| Owner awareness before merge | Owners review ≥ 90% of cross-module changes before merge | E1: 1/1, but the owner was a team member who knew the break. E6: the request reached the right reviewer in both conditions, so the card made no difference here | Not shown |
+| Escaped breaks | Seeded break caught before merge in ≥ 5 of 6 pairs, clearly more than baseline | E6: caught in 4/4 decisions, 2/2 with the card and 2/2 without. Tests stayed green in E1 and E4, so tests alone would not catch it. | Met with the card, but no difference from baseline (2 reviewers, not 6 pairs) |
+| Time to diagnose | Minutes from failing integration to finding the change | E7: Tester reports almost a day without the tool (self-report, one incident). Not measured with the tool | Not measured |
 | Card quality | ≥ 70% of cards rated 4–5; < 1 in 5 cards lists a wrong module | E3 covers fixed prompt cases. E4 rehearses the review steps. These checks do not measure whether a new user can identify and fix a risk. | Not tested with users |
 | Author wrote a reason | (CP1 interview metric) | E4: the card told the two cases apart (reason / no reason). E2 showed that, without the AI, unrelated text passed as a reason; fixed in #32. | Internal only |
 
 ## 4. What we have not tested yet
 
 - **Independent task testing.** E2 was a peer review. E4 was an internal role-play. Neither establishes how a new user would complete the task independently.
-- **The baseline condition** (plain PR and LINE): no comparison exists.
+- **The baseline condition:** E6 compared card vs. plain PR, but both conditions reached ceiling. No comparison with LINE.
 - **Card ratings and interview metrics** (willingness to adopt, perceived overhead).
 - **More than one scenario:** only the `crop_regions` image-pipeline case; no front-end or API case like interviewee A's.
 - **Use over time:** multiple owners, many PRs over time (noise, fatigue), and an owner who replies the next day.
@@ -123,10 +139,11 @@ This is the required fail → fix → rerun cycle. It is one run per prompt vers
   - E2 is the group review. The table in §2 identifies the corresponding design entries.
   - `main` is now at `24d22e4`.
 
-## 6. Next steps to CP3
+## 6. Status at CP3
 
-- [Testing materials](user-testing/README.md) group the source files by method and link them to the evidence register.
-- Repeat the exercise with synthetic inputs before planning any independent user study.
+- E6 and E7 were added for CP3 (see §2). Neither shows a measured improvement; E7 is one person's judgement.
 - [ ] Decide whether the card should mention the author's own downstream code (E4).
 - [ ] Measure tokens and cost per card from the API usage fields.
 - [ ] Re-check open PRs when `modules.yml` changes on `main` (deferred in "Third Codex review of PR #4 (blockers only)").
+
+**If we continued:** use a task where the plain PR does *not* reach the affected owner, and measure whether the owner is asked before merge and how long diagnosis takes, so the comparison avoids the ceiling seen in E6.

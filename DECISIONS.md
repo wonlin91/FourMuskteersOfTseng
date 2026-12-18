@@ -326,7 +326,7 @@ For example, a non-author teammate could rerun the agent's test on the current h
 
 ## 2026-12-17 — Follow up with a person who had the problem
 
-**What** — Add a before/after text interview with a person outside the team who had the problem (P3), using a screenshot of a real ChangeSignal card. Publish the method and coded results of the outside-review comparison (`docs/evaluation/outside-review/`) and of the follow-up (`docs/evaluation/interview-followup/`). Public records use codes only.
+**What** — Add a before/after text interview with a person outside the team who had the problem (Tester), using a screenshot of a real ChangeSignal card. Publish the method and coded results of the outside-review comparison (`docs/evaluation/outside-review/`) and of the follow-up (`docs/evaluation/interview-followup/`). Public records use codes only.
 
 **Why** — The outside review sent the request to the right reviewer in both conditions, so it could not test whether a change reaches the affected owner. The report also cited results that readers could not check in the repository.
 
